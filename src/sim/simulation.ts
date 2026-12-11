@@ -269,13 +269,13 @@ export class GameSimulation {
     if (this.activePlayerIds.length <= 2) {
       return [0, 3].slice(0, this.activePlayerIds.length);
     }
-    // Group players by alliance (keeping localPlayerId's alliance on the West side [0, 1])
-    const localAlliance = this.players[this.localPlayerId].alliance;
+    // Group players by alliance (keeping host/slot-0's alliance on the West side [0, 1] deterministically across all peers)
+    const hostAlliance = this.players[this.activePlayerIds[0]].alliance;
     const sorted = [...this.activePlayerIds].sort((a, b) => {
       const aa = this.players[a].alliance;
       const ab = this.players[b].alliance;
-      if (aa === localAlliance && ab !== localAlliance) return -1;
-      if (ab === localAlliance && aa !== localAlliance) return 1;
+      if (aa === hostAlliance && ab !== hostAlliance) return -1;
+      if (ab === hostAlliance && aa !== hostAlliance) return 1;
       if (aa !== ab) return aa - ab;
       return a - b;
     });
@@ -3412,10 +3412,7 @@ export class GameSimulation {
     if (surviving.length === 1) {
       const winAl = surviving[0];
       this.winnerAlliance = winAl;
-      const localWon = this.getAlliance(this.localPlayerId) === winAl;
-      this.winner = localWon
-        ? this.localPlayerId
-        : (this.activePlayerIds.find((id) => this.getAlliance(id) === winAl) ?? 0);
+      this.winner = this.activePlayerIds.find((id) => this.getAlliance(id) === winAl) ?? 0;
 
       const lostByVp =
         this.gameMode === 'skirmish_vp' &&

@@ -1,10 +1,13 @@
 import './ui/styles.css';
 import { RTSController } from './game/controller';
+import { PeerSession } from './net/peerSession';
+import { OnlineLobbyState } from './net/protocol';
 import { TacticalAudio } from './render/audio';
 import { GameRenderer } from './render/renderer';
+import { AbilityResult } from './sim/abilities';
 import { SkirmishAI } from './sim/ai';
 import { GameSimulation, SIM_DT } from './sim/simulation';
-import { GameConfig, SimEvent, TeamId } from './sim/types';
+import { GameCommand, GameConfig, SimEvent, TeamId } from './sim/types';
 import { GameHUD } from './ui/hud';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#game-canvas')!;
@@ -21,31 +24,141 @@ let ais: SkirmishAI[] = [];
 let paused = false;
 let accumulator = 0;
 let lastFrameTime = performance.now();
+let netSession: PeerSession | null = null;
+
+function syncHudOnline(): void {
+  if (!netSession) {
+    hud.syncOnlineSession({
+      status: 'idle',
+      role: null,
+      localSlot: 0,
+      roomCode: '',
+      lobby: null,
+      pingMs: 0,
+      errorMessage: '',
+    });
+    return;
+  }
+  hud.syncOnlineSession({
+    status: netSession.status,
+    role: netSession.role,
+    localSlot: netSession.localSlot,
+    roomCode: netSession.roomCode,
+    lobby: netSession.lobby,
+    pingMs: netSession.pingMs,
+    errorMessage: netSession.errorMessage,
+  });
+}
+
+function ensureNetSession(): PeerSession {
+  if (netSession) return netSession;
+  netSession = new PeerSession({
+    onStateChange: () => syncHudOnline(),
+    onMatchStart: (config) => {
+      startMatch(config, true);
+    },
+    onReturnToLobby: () => {
+      sim = null;
+      ais = [];
+      paused = false;
+      controller.attachSimulation(null);
+      hud.showStartMenu('online');
+      syncHudOnline();
+    },
+    onHostDisconnectedInMatch: (reason) => {
+      sim = null;
+      ais = [];
+      paused = false;
+      controller.attachSimulation(null);
+      hud.showStartMenu('online');
+      syncHudOnline();
+      hud.pushToast(reason, 'danger');
+    },
+    onSlotDisconnectedInMatch: (_slot, playerName) => {
+      hud.pushToast(`${playerName} se desconectó — la IA tomó el control.`, 'warning');
+    },
+    onDesync: (turn, localHash, hostHash) => {
+      hud.pushToast(
+        `Posible desincronización de red (turno ${turn}: ${localHash.toString(16)} vs ${hostHash.toString(16)}).`,
+        'danger'
+      );
+    },
+  });
+  return netSession;
+}
+
+function dispatchPlayerCommand(cmd: GameCommand): AbilityResult {
+  if (!sim) return { ok: false };
+  if (netSession && netSession.status === 'in_match') {
+    return netSession.queueCommand(cmd);
+  }
+  return sim.dispatch(cmd);
+}
 
 const hud = new GameHUD(hudRoot, menuRoot, {
-  onStartMatch: (config: GameConfig) => startMatch(config),
+  onStartMatch: (config: GameConfig) => startMatch(config, false),
   onReturnToMenu: () => returnToMenu(),
   onTogglePause: () => togglePause(),
+  onDispatchCommand: (cmd) => dispatchPlayerCommand(cmd),
+  onCreateOnlineRoom: (playerName, baseLobby: Partial<OnlineLobbyState>) => {
+    ensureNetSession().createRoom(playerName, baseLobby);
+  },
+  onJoinOnlineRoom: (roomCode, playerName) => {
+    ensureNetSession().joinRoom(roomCode, playerName);
+  },
+  onLeaveOnlineRoom: () => {
+    netSession?.leaveRoom();
+    syncHudOnline();
+  },
+  onUpdateOnlineLobby: (mutator) => {
+    netSession?.updateHostLobby(mutator);
+  },
+  onUpdateOnlineSelf: (patch) => {
+    netSession?.updateSelf(patch);
+  },
+  onSendOnlineChat: (text) => {
+    netSession?.sendChat(text);
+  },
+  onKickOnlineGuest: (slot) => {
+    netSession?.kickGuest(slot);
+  },
+  onStartOnlineMatch: () => {
+    const res = netSession?.startOnlineMatch();
+    if (res && !res.ok && res.reason) {
+      hud.pushToast(res.reason, 'warning');
+    }
+  },
+  onReturnToOnlineLobby: () => {
+    netSession?.returnAllToLobby();
+  },
 });
 
 const controller = new RTSController(renderer, audio, selectionBox, {
   onStatusMessage: (msg, severity) => hud.pushToast(msg, severity ?? 'info'),
   onTogglePause: () => togglePause(),
+  onDispatchCommand: (cmd) => dispatchPlayerCommand(cmd),
 });
 
-function startMatch(config: GameConfig): GameSimulation {
+function startMatch(config: GameConfig, isOnline = false): GameSimulation {
   audio.unlock();
   const nextSim = new GameSimulation(config);
   sim = nextSim;
   ais = nextSim.activePlayerIds
     .filter((id) => nextSim.players[id].controller === 'ai')
+    .sort((a, b) => a - b)
     .map((id) => new SkirmishAI(id, nextSim.players[id].aiDifficulty));
   paused = false;
   accumulator = 0;
 
   renderer.resetForMatch(nextSim);
   controller.attachSimulation(nextSim);
-  hud.mountBattleHUD(nextSim, controller, renderer, audio);
+  hud.mountBattleHUD(
+    nextSim,
+    controller,
+    renderer,
+    audio,
+    isOnline ? { isOnline: true, role: netSession?.role ?? null } : undefined
+  );
 
   (window as unknown as Record<string, unknown>).__ZENITH__ = {
     sim: nextSim,
@@ -56,15 +169,24 @@ function startMatch(config: GameConfig): GameSimulation {
 }
 
 function returnToMenu(): void {
+  if (netSession && netSession.status !== 'idle') {
+    netSession.leaveRoom();
+  }
   sim = null;
   ais = [];
   paused = false;
   controller.attachSimulation(null);
   hud.showStartMenu();
+  syncHudOnline();
 }
 
 function togglePause(): void {
   if (!sim || sim.winner !== null) return;
+  if (netSession && netSession.status === 'in_match') {
+    // In online mode, toggle the menu modal without pausing the lockstep simulation
+    hud.setPaused(!hud.getPaused());
+    return;
+  }
   paused = !paused;
   hud.setPaused(paused);
 }
@@ -99,16 +221,39 @@ function frame(now: number): void {
   lastFrameTime = now;
 
   if (sim) {
-    if (!paused && sim.winner === null) {
-      accumulator += dt;
-      let steps = 0;
-      while (accumulator >= SIM_DT && steps < 5) {
-        for (const a of ais) a.update(sim, SIM_DT);
-        sim.step(SIM_DT);
-        processEvents(sim, sim.consumeEvents());
-        accumulator -= SIM_DT;
-        steps++;
+    const onlineMatch = Boolean(netSession && netSession.status === 'in_match');
+    if (onlineMatch && netSession) {
+      if (sim.winner === null) {
+        netSession.stepLockstep(sim, ais, dt, processEvents, (reason) => {
+          hud.pushToast(reason, 'warning');
+        });
       }
+      hud.updateNetworkBadge({
+        isOnline: true,
+        role: netSession.role,
+        pingMs: netSession.pingMs,
+        waitingForPeers: Boolean(netSession.lockstep?.isWaitingForPeers),
+        desynced: Boolean(netSession.lockstep?.desyncDetected),
+      });
+    } else {
+      if (!paused && sim.winner === null) {
+        accumulator += dt;
+        let steps = 0;
+        while (accumulator >= SIM_DT && steps < 5) {
+          for (const a of ais) a.update(sim, SIM_DT);
+          sim.step(SIM_DT);
+          processEvents(sim, sim.consumeEvents());
+          accumulator -= SIM_DT;
+          steps++;
+        }
+      }
+      hud.updateNetworkBadge({
+        isOnline: false,
+        role: null,
+        pingMs: 0,
+        waitingForPeers: false,
+        desynced: false,
+      });
     }
 
     controller.updateCamera(dt);
@@ -138,10 +283,12 @@ function frame(now: number): void {
 }
 
 window.addEventListener('resize', () => renderer.resize());
+window.addEventListener('beforeunload', () => netSession?.destroy());
 
 // Boot into the Zenith Skirmish Menu (or optional quick-launch query param for testing)
 const params = new URLSearchParams(window.location.search);
 const autoFaction = params.get('autostart');
+const roomParam = params.get('room');
 if (autoFaction === 'felswand' || autoFaction === 'vesp' || autoFaction === 'xiscars') {
   const autoMode = params.get('mode') === 'annihilation' ? 'annihilation' : 'skirmish_vp';
   const activeSim = startMatch({
@@ -232,6 +379,8 @@ if (autoFaction === 'felswand' || autoFaction === 'vesp' || autoFaction === 'xis
   if (params.get('cam') === 'mid') {
     controller.focusPosition({ x: 180, z: 110 });
   }
+} else if (roomParam) {
+  hud.showStartMenu('online', roomParam);
 } else {
   hud.showStartMenu();
 }

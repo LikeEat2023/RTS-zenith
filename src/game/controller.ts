@@ -6,10 +6,11 @@ import {
   PlacementPreviewState,
 } from '../render/renderer';
 import { getNearbyCoverPreview } from '../sim/cover';
+import { AbilityResult } from '../sim/abilities';
 import { AIR_CONFIG, ECONOMY_CONFIG, getBuildingDef, getUnitDef, getUpgradeDef } from '../sim/factions';
 import { hasLineOfFire } from '../sim/map';
 import { GameSimulation } from '../sim/simulation';
-import { BuildingKind, BuildingState, SquadState, TeamId, Vec2, angleBetween, clamp, dist } from '../sim/types';
+import { BuildingKind, BuildingState, GameCommand, SquadState, TeamId, Vec2, angleBetween, clamp, dist } from '../sim/types';
 
 export type TargetMode =
   | { kind: 'none' }
@@ -29,6 +30,7 @@ export type TargetMode =
 export interface ControllerCallbacks {
   onStatusMessage: (msg: string, severity?: 'info' | 'warning' | 'danger') => void;
   onTogglePause: () => void;
+  onDispatchCommand?: (cmd: GameCommand) => AbilityResult;
 }
 
 export class RTSController {
@@ -75,6 +77,11 @@ export class RTSController {
 
   private me(): TeamId {
     return this.sim?.localPlayerId ?? 0;
+  }
+
+  private dispatchCmd(cmd: GameCommand): AbilityResult {
+    if (!this.sim) return { ok: false };
+    return this.callbacks.onDispatchCommand ? this.callbacks.onDispatchCommand(cmd) : this.dispatchCmd(cmd);
   }
 
   attachSimulation(sim: GameSimulation | null): void {
@@ -621,7 +628,7 @@ export class RTSController {
       this.callbacks.onStatusMessage('Seleccioná una escuadra de Guardia Humana para solicitar extracción.', 'warning');
       return;
     }
-    const res = this.sim.dispatch({ type: 'vtol_extract', team: me, squadIds: ids });
+    const res = this.dispatchCmd({ type: 'vtol_extract', team: me, squadIds: ids });
     if (!res.ok) {
       this.callbacks.onStatusMessage(res.reason ?? 'No se pudo solicitar la extracción.', 'warning');
     } else {
@@ -638,7 +645,7 @@ export class RTSController {
       this.callbacks.onStatusMessage('No hay escuadras embarcadas en el Taladro seleccionado.', 'info');
       return;
     }
-    const res = this.sim.dispatch({
+    const res = this.dispatchCmd({
       type: 'disembark_transport',
       team: this.me(),
       transportSquadId: transport.id,
@@ -716,7 +723,7 @@ export class RTSController {
     }
 
     if (ab.targetType === 'none') {
-      const result = this.sim.dispatch({ type: 'use_ability', team: me, squadId: sq.id });
+      const result = this.dispatchCmd({ type: 'use_ability', team: me, squadId: sq.id });
       if (!result.ok && result.reason) {
         this.callbacks.onStatusMessage(result.reason, 'warning');
       } else {
@@ -757,7 +764,7 @@ export class RTSController {
       .filter((s) => !s.isRetreating && !s.underground)
       .map((s) => s.id);
     if (ids.length === 0) return;
-    this.sim.dispatch({ type: 'retreat', team: this.me(), squadIds: ids });
+    this.dispatchCmd({ type: 'retreat', team: this.me(), squadIds: ids });
     this.targetMode = { kind: 'none' };
     this.audio.playClick(320);
     this.callbacks.onStatusMessage('¡Retirada a la base ordenada! (T)', 'warning');
@@ -767,7 +774,7 @@ export class RTSController {
     if (!this.sim) return;
     const ids = this.getSelectedSquads().map((s) => s.id);
     if (ids.length === 0) return;
-    const res = this.sim.dispatch({ type: 'reinforce_squad', team: this.me(), squadIds: ids });
+    const res = this.dispatchCmd({ type: 'reinforce_squad', team: this.me(), squadIds: ids });
     if (!res.ok && res.reason) {
       this.callbacks.onStatusMessage(res.reason, 'warning');
     } else {
@@ -779,7 +786,7 @@ export class RTSController {
     if (!this.sim) return;
     const ids = this.getSelectedSquads().map((s) => s.id);
     if (ids.length === 0) return;
-    this.sim.dispatch({ type: 'stop', team: this.me(), squadIds: ids });
+    this.dispatchCmd({ type: 'stop', team: this.me(), squadIds: ids });
     this.targetMode = { kind: 'none' };
     this.audio.playClick(420);
   }
@@ -823,7 +830,7 @@ export class RTSController {
     const me = this.me();
     const selected = this.getSelectedSquads();
     if (selected.length > 0) {
-      this.sim.dispatch({
+      this.dispatchCmd({
         type: 'attack_move',
         team: me,
         squadIds: selected.map((s) => s.id),
@@ -834,7 +841,7 @@ export class RTSController {
     } else {
       const b = this.getSelectedBuilding();
       if (b && (b.kind === 'hq' || b.kind === 'tier2' || b.kind === 'tier3')) {
-        this.sim.dispatch({ type: 'set_rally', team: me, buildingId: b.id, targetPos: worldPos });
+        this.dispatchCmd({ type: 'set_rally', team: me, buildingId: b.id, targetPos: worldPos });
         this.renderer.vfx.spawnOrderMarker(worldPos, 0x57d6ff);
         this.audio.playOrder();
       }
@@ -906,7 +913,7 @@ export class RTSController {
           if (this.targetMode.kind === 'attack_move') {
             const ids = this.getSelectedSquads().map((s) => s.id);
             if (ids.length > 0) {
-              this.sim.dispatch({ type: 'attack_move', team: me, squadIds: ids, targetPos: worldPos });
+              this.dispatchCmd({ type: 'attack_move', team: me, squadIds: ids, targetPos: worldPos });
               this.renderer.vfx.spawnOrderMarker(worldPos, 0xff6b52);
               this.audio.playOrder();
             }
@@ -937,7 +944,7 @@ export class RTSController {
               return;
             }
             const ids = this.getSelectedSquads().map((s) => s.id);
-            const res = this.sim.dispatch({ type: 'cut_wire', team: me, squadIds: ids, wireId: wire.id });
+            const res = this.dispatchCmd({ type: 'cut_wire', team: me, squadIds: ids, wireId: wire.id });
             if (!res.ok) {
               this.callbacks.onStatusMessage(res.reason ?? 'No se pudo cortar el alambrado.', 'warning');
             } else {
@@ -949,7 +956,7 @@ export class RTSController {
           }
 
           if (this.targetMode.kind === 'phosphorus') {
-            const res = this.sim.dispatch({ type: 'call_phosphorus', team: me, targetPos: worldPos });
+            const res = this.dispatchCmd({ type: 'call_phosphorus', team: me, targetPos: worldPos });
             if (!res.ok) {
               this.callbacks.onStatusMessage(res.reason ?? 'No se pudo lanzar Fósforo Blanco.', 'warning');
             } else {
@@ -962,7 +969,7 @@ export class RTSController {
 
           if (this.targetMode.kind === 'vtol_drop') {
             const ids = this.getSelectedSquads().map((s) => s.id);
-            const res = this.sim.dispatch({ type: 'vtol_drop', team: me, squadIds: ids, targetPos: worldPos });
+            const res = this.dispatchCmd({ type: 'vtol_drop', team: me, squadIds: ids, targetPos: worldPos });
             if (!res.ok) {
               this.callbacks.onStatusMessage(res.reason ?? 'No se pudo desplegar por VTOL.', 'warning');
             } else {
@@ -974,7 +981,7 @@ export class RTSController {
           }
 
           if (this.targetMode.kind === 'uav_drop') {
-            const res = this.sim.dispatch({ type: 'vtol_uav_drop', team: me, targetPos: worldPos });
+            const res = this.dispatchCmd({ type: 'vtol_uav_drop', team: me, targetPos: worldPos });
             if (!res.ok) {
               this.callbacks.onStatusMessage(res.reason ?? 'No se pudo desplegar los UAV.', 'warning');
             } else {
@@ -988,7 +995,7 @@ export class RTSController {
           if (this.targetMode.kind === 'kamikaze') {
             const enemySq = this.findSquadNearWorld(worldPos, 'enemy', 5.0);
             const visibleEnemy = enemySq && this.sim.fog.isSquadVisibleTo(enemySq, me) ? enemySq : null;
-            const res = this.sim.dispatch({
+            const res = this.dispatchCmd({
               type: 'launch_kamikaze',
               team: me,
               targetPos: visibleEnemy ? { ...visibleEnemy.pos } : worldPos,
@@ -1005,7 +1012,7 @@ export class RTSController {
           }
 
           if (this.targetMode.kind === 'cas') {
-            const res = this.sim.dispatch({ type: 'call_cas', team: me, targetPos: worldPos });
+            const res = this.dispatchCmd({ type: 'call_cas', team: me, targetPos: worldPos });
             if (!res.ok) {
               this.callbacks.onStatusMessage(res.reason ?? 'No se pudo llamar al CAS.', 'warning');
             } else {
@@ -1087,7 +1094,7 @@ export class RTSController {
           const facing = dragged
             ? angleBetween(origin, releasePos!)
             : (this.placementFacing ?? angleBetween(origin, this.sim.getNearestEnemyPos(me, origin)));
-          const res = this.sim.dispatch({
+          const res = this.dispatchCmd({
             type: 'build_structure',
             team: me,
             squadId: this.targetMode.squadId,
@@ -1111,7 +1118,7 @@ export class RTSController {
           const angle = dragged
             ? Math.atan2(releasePos!.z - origin.z, releasePos!.x - origin.x)
             : (this.placementFacing ?? defaultAngle);
-          const res = this.sim.dispatch({
+          const res = this.dispatchCmd({
             type: 'build_wire',
             team: me,
             squadId: this.targetMode.squadId,
@@ -1263,7 +1270,7 @@ export class RTSController {
 
     const enemySq = this.findSquadNearWorld(worldPos, 'enemy', 6.0);
     if (enemySq && this.sim.fog.isSquadVisibleTo(enemySq, me)) {
-      this.sim.dispatch({ type: 'melee_charge', team: me, squadIds: ids, targetSquadId: enemySq.id });
+      this.dispatchCmd({ type: 'melee_charge', team: me, squadIds: ids, targetSquadId: enemySq.id });
       this.renderer.vfx.spawnOrderMarker(enemySq.pos, 0xff2b4f);
       this.audio.playOrder();
       this.targetMode = { kind: 'none' };
@@ -1272,7 +1279,7 @@ export class RTSController {
 
     const enemyBldg = this.findBuildingNearWorld(worldPos, 'enemy', 3.5);
     if (enemyBldg) {
-      this.sim.dispatch({
+      this.dispatchCmd({
         type: 'melee_charge',
         team: me,
         squadIds: ids,
@@ -1290,7 +1297,7 @@ export class RTSController {
         (this.sim.fog.isPosVisible(me, t.entryPos) && dist(worldPos, t.entryPos) < 4.5) ||
         (this.sim.fog.isPosVisible(me, t.exitPos) && dist(worldPos, t.exitPos) < 4.5)
       ) {
-        this.sim.dispatch({ type: 'melee_charge', team: me, squadIds: ids, targetTunnelId: t.id });
+        this.dispatchCmd({ type: 'melee_charge', team: me, squadIds: ids, targetTunnelId: t.id });
         this.renderer.vfx.spawnOrderMarker(worldPos, 0xff2b4f);
         this.audio.playOrder();
         this.targetMode = { kind: 'none' };
@@ -1322,7 +1329,7 @@ export class RTSController {
       targetSquadId = picked?.id;
     }
 
-    const res = this.sim.dispatch({
+    const res = this.dispatchCmd({
       type: 'use_ability',
       team: me,
       squadId,
@@ -1347,7 +1354,7 @@ export class RTSController {
     if (selected.length === 0) {
       const b = this.getSelectedBuilding();
       if (b && (b.kind === 'hq' || b.kind === 'tier2' || b.kind === 'tier3')) {
-        this.sim.dispatch({ type: 'set_rally', team: me, buildingId: b.id, targetPos: worldPos });
+        this.dispatchCmd({ type: 'set_rally', team: me, buildingId: b.id, targetPos: worldPos });
         this.renderer.vfx.spawnOrderMarker(worldPos, 0x57d6ff);
         this.audio.playOrder();
       }
@@ -1366,7 +1373,7 @@ export class RTSController {
           'warning'
         );
       }
-      this.sim.dispatch({ type: 'attack_target', team: me, squadIds: ids, targetSquadId: enemySq.id });
+      this.dispatchCmd({ type: 'attack_target', team: me, squadIds: ids, targetSquadId: enemySq.id });
       this.renderer.vfx.spawnOrderMarker(enemySq.pos, 0xff4d4d);
       this.audio.playOrder();
       return;
@@ -1382,7 +1389,7 @@ export class RTSController {
           'warning'
         );
       }
-      this.sim.dispatch({
+      this.dispatchCmd({
         type: 'attack_target',
         team: me,
         squadIds: ids,
@@ -1400,7 +1407,7 @@ export class RTSController {
         (this.sim.fog.isPosVisible(me, t.entryPos) && dist(worldPos, t.entryPos) < 3.8) ||
         (this.sim.fog.isPosVisible(me, t.exitPos) && dist(worldPos, t.exitPos) < 3.8)
       ) {
-        this.sim.dispatch({ type: 'attack_target', team: me, squadIds: ids, targetTunnelId: t.id });
+        this.dispatchCmd({ type: 'attack_target', team: me, squadIds: ids, targetTunnelId: t.id });
         this.renderer.vfx.spawnOrderMarker(worldPos, 0xff4d4d);
         this.audio.playOrder();
         return;
@@ -1412,7 +1419,7 @@ export class RTSController {
     if (builderIds.length > 0) {
       const friendlyBldg = this.findBuildingNearWorld(worldPos, 'own', 2.8);
       if (friendlyBldg && !friendlyBldg.built) {
-        const res = this.sim.dispatch({
+        const res = this.dispatchCmd({
           type: 'resume_construction',
           team: me,
           squadIds: builderIds,
@@ -1427,7 +1434,7 @@ export class RTSController {
       }
       const friendlyUnbuiltWire = this.findWireNearWorld(worldPos, 3.8);
       if (friendlyUnbuiltWire && friendlyUnbuiltWire.team === me && !friendlyUnbuiltWire.built) {
-        const res = this.sim.dispatch({
+        const res = this.dispatchCmd({
           type: 'resume_construction',
           team: me,
           squadIds: builderIds,
@@ -1447,7 +1454,7 @@ export class RTSController {
     if (hasCutter) {
       const wire = this.findWireNearWorld(worldPos, 3.6);
       if (wire) {
-        this.sim.dispatch({ type: 'cut_wire', team: me, squadIds: ids, wireId: wire.id });
+        this.dispatchCmd({ type: 'cut_wire', team: me, squadIds: ids, wireId: wire.id });
         this.renderer.vfx.spawnOrderMarker(worldPos, 0xffd24c);
         this.audio.playOrder();
         return;
@@ -1463,7 +1470,7 @@ export class RTSController {
       const infantryIds = selected
         .filter((s) => s.id !== friendlyTransport.id && getUnitDef(s.defId).role !== 'vehicle')
         .map((s) => s.id);
-      const res = this.sim.dispatch({
+      const res = this.dispatchCmd({
         type: 'embark_transport',
         team: me,
         squadIds: infantryIds,
@@ -1484,13 +1491,13 @@ export class RTSController {
       for (const t of this.sim.tunnels) {
         if (!t.active || !this.sim.isAllied(me, t.team)) continue;
         if (dist(worldPos, t.entryPos) < 3.8) {
-          this.sim.dispatch({ type: 'enter_tunnel', team: me, squadIds: ids, tunnelId: t.id, end: 'entry' });
+          this.dispatchCmd({ type: 'enter_tunnel', team: me, squadIds: ids, tunnelId: t.id, end: 'entry' });
           this.renderer.vfx.spawnOrderMarker(t.entryPos, 0xffa63d);
           this.audio.playOrder();
           return;
         }
         if (dist(worldPos, t.exitPos) < 3.8) {
-          this.sim.dispatch({ type: 'enter_tunnel', team: me, squadIds: ids, tunnelId: t.id, end: 'exit' });
+          this.dispatchCmd({ type: 'enter_tunnel', team: me, squadIds: ids, tunnelId: t.id, end: 'exit' });
           this.renderer.vfx.spawnOrderMarker(t.exitPos, 0xffa63d);
           this.audio.playOrder();
           return;
@@ -1507,7 +1514,7 @@ export class RTSController {
     const markerColor =
       coverSnap?.level === 'heavy' ? 0x4cd97b : coverSnap?.level === 'light' ? 0xf5c542 : 0x57d6ff;
 
-    this.sim.dispatch({ type: 'move', team: me, squadIds: ids, targetPos: moveTarget });
+    this.dispatchCmd({ type: 'move', team: me, squadIds: ids, targetPos: moveTarget });
     this.renderer.vfx.spawnOrderMarker(moveTarget, markerColor);
     this.audio.playOrder();
   }

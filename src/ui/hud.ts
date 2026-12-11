@@ -1,6 +1,9 @@
 import { RTSController } from '../game/controller';
+import { SessionStatus } from '../net/peerSession';
+import { OnlineLobbyState, normalizeRoomCode } from '../net/protocol';
 import { TacticalAudio } from '../render/audio';
 import { GameRenderer } from '../render/renderer';
+import { AbilityResult } from '../sim/abilities';
 import {
   AIR_CONFIG,
   ECONOMY_CONFIG,
@@ -21,6 +24,7 @@ import {
   BuildingState,
   Difficulty,
   FactionId,
+  GameCommand,
   GameConfig,
   GameMode,
   MapId,
@@ -35,10 +39,39 @@ import {
   getPlayerColorPreset,
 } from '../sim/types';
 
+export interface OnlineSessionView {
+  status: SessionStatus;
+  role: 'host' | 'guest' | null;
+  localSlot: TeamId;
+  roomCode: string;
+  lobby: OnlineLobbyState | null;
+  pingMs: number;
+  errorMessage: string;
+}
+
 export interface HUDCallbacks {
   onStartMatch: (config: GameConfig) => void;
   onReturnToMenu: () => void;
   onTogglePause: () => void;
+  onDispatchCommand?: (cmd: GameCommand) => AbilityResult;
+  onCreateOnlineRoom?: (playerName: string, baseLobby: Partial<OnlineLobbyState>) => void;
+  onJoinOnlineRoom?: (roomCode: string, playerName: string) => void;
+  onLeaveOnlineRoom?: () => void;
+  onUpdateOnlineLobby?: (mutator: (lobby: OnlineLobbyState) => void) => void;
+  onUpdateOnlineSelf?: (patch: { faction?: FactionId; alliance?: AllianceId; colorId?: string; name?: string }) => void;
+  onSendOnlineChat?: (text: string) => void;
+  onKickOnlineGuest?: (slot: TeamId) => void;
+  onStartOnlineMatch?: () => void;
+  onReturnToOnlineLobby?: () => void;
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 interface ToastItem {
@@ -236,12 +269,52 @@ export class GameHUD {
   private activeController: RTSController | null = null;
   private activeAudio: TacticalAudio | null = null;
 
+  private menuTab: 'solo' | 'online' = 'solo';
+  private onlineNickname = '';
+  private onlineJoinCode = '';
+  private onlineChatDraft = '';
+  private onlineCopyHint = '';
+  private onlineView: OnlineSessionView = {
+    status: 'idle',
+    role: null,
+    localSlot: 0,
+    roomCode: '',
+    lobby: null,
+    pingMs: 0,
+    errorMessage: '',
+  };
+  private menuRenderer: (() => void) | null = null;
+  private onlineModeActive = false;
+  private onlineRole: 'host' | 'guest' | null = null;
+
   private els: Record<string, HTMLElement | null> = {};
 
   constructor(hudRoot: HTMLElement, menuRoot: HTMLElement, callbacks: HUDCallbacks) {
     this.hudRoot = hudRoot;
     this.menuRoot = menuRoot;
     this.callbacks = callbacks;
+    try {
+      this.onlineNickname = localStorage.getItem('zenith_nick') ?? '';
+    } catch {
+      this.onlineNickname = '';
+    }
+  }
+
+  private dispatchCmd(cmd: GameCommand): AbilityResult {
+    if (!this.activeSim) return { ok: false };
+    return this.callbacks.onDispatchCommand
+      ? this.callbacks.onDispatchCommand(cmd)
+      : this.activeSim.dispatch(cmd);
+  }
+
+  syncOnlineSession(view: OnlineSessionView): void {
+    this.onlineView = view;
+    if (view.status === 'lobby' || view.status === 'connecting') {
+      this.menuTab = 'online';
+    }
+    if (this.menuRenderer && this.menuRoot.innerHTML !== '') {
+      this.menuRenderer();
+    }
   }
 
   setExpandedRosterBucket(bucketKey: string | null): void {
@@ -300,67 +373,362 @@ export class GameHUD {
     return `ai:${s.aiDifficulty ?? 'normal'}`;
   }
 
-  showStartMenu(): void {
+  showStartMenu(initialTab?: 'solo' | 'online', prefillRoomCode?: string): void {
     this.hudRoot.innerHTML = '';
     this.victoryShown = false;
     this.isPaused = false;
+    this.onlineModeActive = false;
+    this.onlineRole = null;
+
+    if (initialTab) this.menuTab = initialTab;
+    if (prefillRoomCode) {
+      this.onlineJoinCode = normalizeRoomCode(prefillRoomCode);
+      this.menuTab = 'online';
+    }
 
     const renderMenu = () => {
+      const prevActive = document.activeElement as HTMLElement | null;
+      const focusedId = prevActive?.id ?? '';
+      const selStart =
+        prevActive instanceof HTMLInputElement ? prevActive.selectionStart : null;
+      const selEnd =
+        prevActive instanceof HTMLInputElement ? prevActive.selectionEnd : null;
+
       const fFels = FACTIONS.felswand;
       const fVesp = FACTIONS.vesp;
       const fXis = FACTIONS.xiscars;
-      const activeSlots = this.lobbySlots.filter((s) => s.controller !== 'empty');
-      if (activeSlots.length > 2 && this.lobbyMapId === 'rift_pass_2p') {
-        this.lobbyMapId = 'crossroads_4p';
-      }
-      const distinctAlliances = new Set(activeSlots.map((s) => s.alliance));
-      let validationError = '';
-      if (activeSlots.length < 2) {
-        validationError = 'Activá al menos 2 participantes para iniciar la escaramuza.';
-      } else if (distinctAlliances.size < 2) {
-        validationError = 'Se necesitan al menos 2 equipos distintos (todos los activos están en el mismo equipo).';
-      }
-
-      const slotsHtml = this.lobbySlots
-        .map((s) => {
-          const isHost = s.slot === 0;
-          const isEmpty = s.controller === 'empty';
-          const color = getPlayerColorPreset(s.colorId);
-          const ctrlVal = this.getSlotControllerValue(s);
-
-          const controllerHtml = isHost
-            ? `<div class="slot-host-tag">Tú (Anfitrión)</div>`
-            : `<select class="slot-select" data-slot-ctrl="${s.slot}">
-                <option value="ai:easy" ${ctrlVal === 'ai:easy' ? 'selected' : ''}>IA Fácil</option>
-                <option value="ai:normal" ${ctrlVal === 'ai:normal' ? 'selected' : ''}>IA Normal</option>
-                <option value="ai:hard" ${ctrlVal === 'ai:hard' ? 'selected' : ''}>IA Difícil</option>
-                <option value="empty" ${ctrlVal === 'empty' ? 'selected' : ''}>Cerrado</option>
-              </select>`;
-
-          const allianceOpts = ([1, 2, 3, 4] as AllianceId[])
-            .map((al) => `<option value="${al}" ${s.alliance === al ? 'selected' : ''}>Equipo ${al}</option>`)
-            .join('');
-
-          return `
-            <div class="slot-row ${isEmpty ? 'empty' : ''}">
-              <span class="slot-num">J${s.slot + 1}</span>
-              <button class="color-swatch-btn" data-slot-color="${s.slot}" ${isEmpty ? 'disabled' : ''} title="Color: ${color.name} — clic para cambiar" style="background:${color.css}"></button>
-              <div class="slot-ctrl">${controllerHtml}</div>
-              <div class="faction-toggle">
-                <button class="ft-btn felswand ${s.faction === 'felswand' ? 'active' : ''}" data-slot-fac="${s.slot}:felswand" ${isEmpty ? 'disabled' : ''}>Felswand</button>
-                <button class="ft-btn vesp ${s.faction === 'vesp' ? 'active' : ''}" data-slot-fac="${s.slot}:vesp" ${isEmpty ? 'disabled' : ''}>Vesp</button>
-                <button class="ft-btn xiscars ${s.faction === 'xiscars' ? 'active' : ''}" data-slot-fac="${s.slot}:xiscars" ${isEmpty ? 'disabled' : ''}>Xiscars</button>
-              </div>
-              <select class="slot-select alliance-select" data-slot-alliance="${s.slot}" ${isEmpty ? 'disabled' : ''}>
-                ${allianceOpts}
-              </select>
-            </div>`;
-        })
-        .join('');
-
       const map2 = MAPS.rift_pass_2p;
       const map4 = MAPS.crossroads_4p;
-      const twoPlayerBlocked = activeSlots.length > 2;
+
+      const tabsHtml = `
+        <div class="menu-mode-tabs">
+          <button class="mm-tab ${this.menuTab === 'solo' ? 'active' : ''}" data-menu-tab="solo">SOLO / VS IA</button>
+          <button class="mm-tab ${this.menuTab === 'online' ? 'active' : ''}" data-menu-tab="online">ONLINE (P2P)</button>
+        </div>`;
+
+      let bodyHtml = '';
+
+      if (this.menuTab === 'solo') {
+        const activeSlots = this.lobbySlots.filter((s) => s.controller !== 'empty');
+        if (activeSlots.length > 2 && this.lobbyMapId === 'rift_pass_2p') {
+          this.lobbyMapId = 'crossroads_4p';
+        }
+        const distinctAlliances = new Set(activeSlots.map((s) => s.alliance));
+        let validationError = '';
+        if (activeSlots.length < 2) {
+          validationError = 'Activá al menos 2 participantes para iniciar la escaramuza.';
+        } else if (distinctAlliances.size < 2) {
+          validationError =
+            'Se necesitan al menos 2 equipos distintos (todos los activos están en el mismo equipo).';
+        }
+
+        const slotsHtml = this.lobbySlots
+          .map((s) => {
+            const isHost = s.slot === 0;
+            const isEmpty = s.controller === 'empty';
+            const color = getPlayerColorPreset(s.colorId);
+            const ctrlVal = this.getSlotControllerValue(s);
+
+            const controllerHtml = isHost
+              ? `<div class="slot-host-tag">Tú (Anfitrión)</div>`
+              : `<select class="slot-select" data-slot-ctrl="${s.slot}">
+                  <option value="ai:easy" ${ctrlVal === 'ai:easy' ? 'selected' : ''}>IA Fácil</option>
+                  <option value="ai:normal" ${ctrlVal === 'ai:normal' ? 'selected' : ''}>IA Normal</option>
+                  <option value="ai:hard" ${ctrlVal === 'ai:hard' ? 'selected' : ''}>IA Difícil</option>
+                  <option value="empty" ${ctrlVal === 'empty' ? 'selected' : ''}>Cerrado</option>
+                </select>`;
+
+            const allianceOpts = ([1, 2, 3, 4] as AllianceId[])
+              .map((al) => `<option value="${al}" ${s.alliance === al ? 'selected' : ''}>Equipo ${al}</option>`)
+              .join('');
+
+            return `
+              <div class="slot-row ${isEmpty ? 'empty' : ''}">
+                <span class="slot-num">J${s.slot + 1}</span>
+                <button class="color-swatch-btn" data-slot-color="${s.slot}" ${isEmpty ? 'disabled' : ''} title="Color: ${color.name} — clic para cambiar" style="background:${color.css}"></button>
+                <div class="slot-ctrl">${controllerHtml}</div>
+                <div class="faction-toggle">
+                  <button class="ft-btn felswand ${s.faction === 'felswand' ? 'active' : ''}" data-slot-fac="${s.slot}:felswand" ${isEmpty ? 'disabled' : ''}>Felswand</button>
+                  <button class="ft-btn vesp ${s.faction === 'vesp' ? 'active' : ''}" data-slot-fac="${s.slot}:vesp" ${isEmpty ? 'disabled' : ''}>Vesp</button>
+                  <button class="ft-btn xiscars ${s.faction === 'xiscars' ? 'active' : ''}" data-slot-fac="${s.slot}:xiscars" ${isEmpty ? 'disabled' : ''}>Xiscars</button>
+                </div>
+                <select class="slot-select alliance-select" data-slot-alliance="${s.slot}" ${isEmpty ? 'disabled' : ''}>
+                  ${allianceOpts}
+                </select>
+              </div>`;
+          })
+          .join('');
+
+        const twoPlayerBlocked = activeSlots.length > 2;
+        bodyHtml = `
+          <div class="menu-section-label">1. CONFIGURACIÓN RÁPIDA</div>
+          <div class="lobby-presets">
+            <button class="preset-btn" data-preset="1v1"><strong>1 vs 1</strong><span>Clásico</span></button>
+            <button class="preset-btn" data-preset="mirror"><strong>Mirror Match</strong><span>Misma facción</span></button>
+            <button class="preset-btn" data-preset="2v2_hard"><strong>1 + IA Difícil vs 2</strong><span>2 vs 2 cooperativo</span></button>
+            <button class="preset-btn" data-preset="ffa3"><strong>3J FFA</strong><span>Todos contra todos</span></button>
+            <button class="preset-btn" data-preset="ffa4"><strong>4J FFA</strong><span>4 esquinas</span></button>
+          </div>
+
+          <div class="menu-section-label">2. PARTICIPANTES, COLORES Y EQUIPOS (${activeSlots.length}/4 activos · ${distinctAlliances.size} equipos)</div>
+          <div class="lobby-slots">${slotsHtml}</div>
+
+          <div class="faction-ref-strip">
+            <div class="fref felswand"><strong>${fFels.name}:</strong> ${fFels.summary}</div>
+            <div class="fref vesp"><strong>${fVesp.name}:</strong> ${fVesp.summary}</div>
+            <div class="fref xiscars"><strong>${fXis.name}:</strong> ${fXis.summary}</div>
+          </div>
+
+          <div class="menu-row-2">
+            <div>
+              <div class="menu-section-label">3. MAPA</div>
+              <div class="map-grid">
+                <button class="map-card ${this.lobbyMapId === 'rift_pass_2p' ? 'active' : ''}" data-map="rift_pass_2p" ${twoPlayerBlocked ? 'disabled' : ''}>
+                  <strong>${map2.name} · 2J</strong>
+                  <span>${twoPlayerBlocked ? 'Requiere máx. 2 jugadores activos' : map2.description}</span>
+                </button>
+                <button class="map-card ${this.lobbyMapId === 'crossroads_4p' ? 'active' : ''}" data-map="crossroads_4p">
+                  <strong>${map4.name} · 4J</strong>
+                  <span>${map4.description}</span>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div class="menu-section-label">4. MODO DE JUEGO</div>
+              <div class="mode-group">
+                <button class="pill-btn ${this.selectedMode === 'skirmish_vp' ? 'active' : ''}" data-mode="skirmish_vp">
+                  <strong>Escaramuza (250 pts)</strong>
+                  <span>Controlá A, B, C (2/3: 1 pt/s · 3/3: 3 pts/s) + sectores de recursos</span>
+                </button>
+                <button class="pill-btn ${this.selectedMode === 'annihilation' ? 'active' : ''}" data-mode="annihilation">
+                  <strong>Exterminio</strong>
+                  <span>Destruí los Cuarteles rivales hasta ser el último equipo en pie</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="menu-controls-hint">
+            <span><strong>F1–F4:</strong> Base / F2 / Taller / Arsenal</span>
+            <span><strong>R:</strong> Reforzar</span>
+            <span><strong>T:</strong> Retirada</span>
+            <span><strong>E:</strong> Melé</span>
+            <span><strong>Q:</strong> Habilidad</span>
+            <span><strong>U:</strong> Desembarcar</span>
+            <span><strong>B:</strong> Fósforo Blanco</span>
+          </div>
+
+          ${validationError ? `<div class="lobby-error">${validationError}</div>` : ''}
+
+          <div class="menu-footer">
+            <button class="start-btn" id="btn-start-match" ${validationError ? 'disabled' : ''}>INICIAR BATALLA</button>
+          </div>
+        `;
+      } else {
+        // ONLINE P2P TAB
+        const ov = this.onlineView;
+        if (!ov.lobby) {
+          const isConnecting = ov.status === 'connecting';
+          bodyHtml = `
+            <div class="online-nick-row">
+              <label for="online-nick-input">TU NOMBRE:</label>
+              <input id="online-nick-input" class="online-input" type="text" maxlength="18" placeholder="Comandante" value="${escapeHtml(this.onlineNickname)}" ${isConnecting ? 'disabled' : ''} />
+            </div>
+
+            ${
+              isConnecting
+                ? `<div class="online-status-banner">Conectando por WebRTC P2P${ov.roomCode ? ` a sala ${escapeHtml(ov.roomCode)}` : ''}...</div>`
+                : ''
+            }
+            ${ov.status === 'error' && ov.errorMessage ? `<div class="lobby-error">${escapeHtml(ov.errorMessage)}</div>` : ''}
+
+            <div class="online-connect-grid">
+              <div class="online-box">
+                <h3>CREAR SALA ONLINE</h3>
+                <p>Generá un código único e invitá hasta 3 amigos (o combiná humanos + IAs). Funciona directo desde GitHub Pages sin servidor propio.</p>
+                <button class="start-btn" id="btn-online-create" ${isConnecting ? 'disabled' : ''}>CREAR SALA</button>
+              </div>
+              <div class="online-box">
+                <h3>UNIRSE POR CÓDIGO O LINK</h3>
+                <p>Pegá el código de 6 letras o el link completo con <code>?room=...</code> que te pasó el anfitrión.</p>
+                <div class="online-join-row">
+                  <input id="online-join-input" class="online-input" type="text" placeholder="Ej: K7M9XP o link..." value="${escapeHtml(this.onlineJoinCode)}" ${isConnecting ? 'disabled' : ''} />
+                  <button class="start-btn" id="btn-online-join" ${isConnecting ? 'disabled' : ''}>UNIRSE</button>
+                </div>
+              </div>
+            </div>
+          `;
+        } else {
+          // CONNECTED ONLINE LOBBY
+          const lobby = ov.lobby;
+          const isHost = ov.role === 'host';
+          const mySlot = ov.localSlot;
+          const activeSlots = lobby.slots.filter((s) => s.controller !== 'empty');
+          const distinctAlliances = new Set(activeSlots.map((s) => s.alliance));
+          let validationError = '';
+          if (activeSlots.length < 2) {
+            validationError = 'Activá al menos 2 participantes para iniciar la partida online.';
+          } else if (distinctAlliances.size < 2) {
+            validationError = 'Se necesitan al menos 2 equipos distintos.';
+          }
+
+          const slotsHtml = lobby.slots
+            .map((s) => {
+              const isMine = s.slot === mySlot;
+              const isHuman = s.controller === 'human';
+              const isEmpty = s.controller === 'empty';
+              const color = getPlayerColorPreset(s.colorId);
+              const ctrlVal = this.getSlotControllerValue(s);
+
+              const canEditRow = isMine || (isHost && !isHuman);
+              const canEditColor = canEditRow && !isEmpty;
+
+              let controllerHtml = '';
+              if (isHuman) {
+                const roleTag = s.slot === 0 ? 'Anfitrión' : isMine ? 'Tú' : 'Conectado';
+                const kickBtn =
+                  isHost && s.slot !== 0
+                    ? `<button class="kick-btn" data-kick-slot="${s.slot}" title="Expulsar jugador">×</button>`
+                    : '';
+                controllerHtml = `
+                  <div class="slot-human-tag">
+                    <span class="online-dot"></span>
+                    <span>${escapeHtml(s.name)}</span>
+                    <span class="slot-role-badge">${roleTag}</span>
+                    ${kickBtn}
+                  </div>`;
+              } else if (isHost) {
+                controllerHtml = `
+                  <select class="slot-select" data-onl-ctrl="${s.slot}">
+                    <option value="empty" ${ctrlVal === 'empty' ? 'selected' : ''}>Abierto (Jugador)</option>
+                    <option value="ai:easy" ${ctrlVal === 'ai:easy' ? 'selected' : ''}>IA Fácil</option>
+                    <option value="ai:normal" ${ctrlVal === 'ai:normal' ? 'selected' : ''}>IA Normal</option>
+                    <option value="ai:hard" ${ctrlVal === 'ai:hard' ? 'selected' : ''}>IA Difícil</option>
+                  </select>`;
+              } else {
+                const lbl = isEmpty
+                  ? 'Abierto (Jugador)'
+                  : `IA ${s.aiDifficulty === 'hard' ? 'Difícil' : s.aiDifficulty === 'easy' ? 'Fácil' : 'Normal'}`;
+                controllerHtml = `<div class="slot-host-tag" style="color:#94a3b8">${lbl}</div>`;
+              }
+
+              const allianceOpts = ([1, 2, 3, 4] as AllianceId[])
+                .map((al) => `<option value="${al}" ${s.alliance === al ? 'selected' : ''}>Equipo ${al}</option>`)
+                .join('');
+
+              const facDis = !canEditRow || isEmpty ? 'disabled' : '';
+              return `
+                <div class="slot-row ${isEmpty ? 'empty' : ''}">
+                  <span class="slot-num">J${s.slot + 1}</span>
+                  <button class="color-swatch-btn" data-onl-color="${s.slot}" ${canEditColor ? '' : 'disabled'} title="Color: ${color.name}" style="background:${color.css}"></button>
+                  <div class="slot-ctrl">${controllerHtml}</div>
+                  <div class="faction-toggle">
+                    <button class="ft-btn felswand ${s.faction === 'felswand' ? 'active' : ''}" data-onl-fac="${s.slot}:felswand" ${facDis}>Felswand</button>
+                    <button class="ft-btn vesp ${s.faction === 'vesp' ? 'active' : ''}" data-onl-fac="${s.slot}:vesp" ${facDis}>Vesp</button>
+                    <button class="ft-btn xiscars ${s.faction === 'xiscars' ? 'active' : ''}" data-onl-fac="${s.slot}:xiscars" ${facDis}>Xiscars</button>
+                  </div>
+                  <select class="slot-select alliance-select" data-onl-alliance="${s.slot}" ${facDis}>
+                    ${allianceOpts}
+                  </select>
+                </div>`;
+            })
+            .join('');
+
+          const chatHtml =
+            lobby.chatMessages.length > 0
+              ? lobby.chatMessages
+                  .map(
+                    (c) =>
+                      `<div class="chat-line"><strong style="color:${escapeHtml(c.colorCss)}">${escapeHtml(c.sender)}:</strong> ${escapeHtml(c.text)}</div>`
+                  )
+                  .join('')
+              : `<div class="chat-line" style="color:#64748b">Sala lista. Compartí el código o link con tus amigos.</div>`;
+
+          const twoPlayerBlocked = activeSlots.length > 2;
+          const pingLabel = isHost ? 'Anfitrión P2P' : `Ping: ${ov.pingMs || '--'} ms`;
+
+          bodyHtml = `
+            <div class="online-room-bar">
+              <div class="room-code-group">
+                <span class="menu-section-label" style="margin:0">SALA:</span>
+                <span class="room-code-pill" id="online-room-code">${escapeHtml(lobby.roomCode)}</span>
+                <span style="font-size:11px;color:#94a3b8">${lobby.connectedHumanSlots.length}/4 humanos · ${pingLabel}</span>
+              </div>
+              <div class="room-actions">
+                <button class="mini-btn" id="btn-copy-code">Copiar Código</button>
+                <button class="mini-btn" id="btn-copy-link">Copiar Link</button>
+                <button class="mini-btn danger" id="btn-leave-room">Salir de Sala</button>
+              </div>
+            </div>
+            ${this.onlineCopyHint ? `<div class="online-status-banner">${escapeHtml(this.onlineCopyHint)}</div>` : ''}
+
+            ${
+              isHost
+                ? `<div class="menu-section-label">1. CONFIGURACIÓN RÁPIDA (SOLO ANFITRIÓN)</div>
+                  <div class="lobby-presets">
+                    <button class="preset-btn" data-onl-preset="1v1"><strong>1 vs 1</strong><span>Humanos / Abierto</span></button>
+                    <button class="preset-btn" data-onl-preset="mirror"><strong>Mirror</strong><span>Misma facción</span></button>
+                    <button class="preset-btn" data-onl-preset="2v2_hard"><strong>+ IA Difícil</strong><span>2 vs 2 cooperativo</span></button>
+                    <button class="preset-btn" data-onl-preset="ffa3"><strong>3J FFA</strong><span>Todos vs todos</span></button>
+                    <button class="preset-btn" data-onl-preset="ffa4"><strong>4J FFA</strong><span>4 esquinas</span></button>
+                  </div>`
+                : ''
+            }
+
+            <div class="menu-section-label">PARTICIPANTES (${activeSlots.length}/4 activos · ${distinctAlliances.size} equipos)</div>
+            <div class="lobby-slots">${slotsHtml}</div>
+
+            <div class="menu-row-2">
+              <div>
+                <div class="menu-section-label">MAPA</div>
+                <div class="map-grid">
+                  <button class="map-card ${lobby.mapId === 'rift_pass_2p' ? 'active' : ''}" data-onl-map="rift_pass_2p" ${!isHost || twoPlayerBlocked ? 'disabled' : ''}>
+                    <strong>${map2.name} · 2J</strong>
+                    <span>${twoPlayerBlocked ? 'Requiere máx. 2 jugadores activos' : map2.description}</span>
+                  </button>
+                  <button class="map-card ${lobby.mapId === 'crossroads_4p' ? 'active' : ''}" data-onl-map="crossroads_4p" ${!isHost ? 'disabled' : ''}>
+                    <strong>${map4.name} · 4J</strong>
+                    <span>${map4.description}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div class="menu-section-label">MODO DE JUEGO</div>
+                <div class="mode-group">
+                  <button class="pill-btn ${lobby.gameMode === 'skirmish_vp' ? 'active' : ''}" data-onl-mode="skirmish_vp" ${!isHost ? 'disabled' : ''}>
+                    <strong>Escaramuza (250 pts)</strong>
+                    <span>Controlá A, B, C + recursos</span>
+                  </button>
+                  <button class="pill-btn ${lobby.gameMode === 'annihilation' ? 'active' : ''}" data-onl-mode="annihilation" ${!isHost ? 'disabled' : ''}>
+                    <strong>Exterminio</strong>
+                    <span>Destruí los Cuarteles rivales</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="online-chat-box">
+              <div class="online-chat-log" id="online-chat-log">${chatHtml}</div>
+              <div class="online-chat-form">
+                <input id="online-chat-input" class="online-input" type="text" maxlength="160" placeholder="Escribí un mensaje en la sala..." value="${escapeHtml(this.onlineChatDraft)}" />
+                <button class="mini-btn" id="btn-send-chat">Enviar</button>
+              </div>
+            </div>
+
+            ${validationError ? `<div class="lobby-error">${validationError}</div>` : ''}
+
+            <div class="menu-footer">
+              ${
+                isHost
+                  ? `<button class="start-btn" id="btn-start-online" ${validationError ? 'disabled' : ''}>INICIAR BATALLA ONLINE</button>`
+                  : `<div class="guest-wait-note">Esperando a que el anfitrión inicie la batalla...</div>`
+              }
+            </div>
+          `;
+        }
+      }
 
       this.menuRoot.innerHTML = `
         <div class="menu-backdrop">
@@ -370,176 +738,386 @@ export class GameHUD {
               <h1>ZENITH: FRONTLINES</h1>
               <p class="menu-subtitle">Elegí facciones libres (Mirror Match), alianzas (2v2 / 1+IA vs 2 / FFA) y mapa</p>
             </div>
-
-            <div class="menu-section-label">1. CONFIGURACIÓN RÁPIDA</div>
-            <div class="lobby-presets">
-              <button class="preset-btn" data-preset="1v1"><strong>1 vs 1</strong><span>Clásico</span></button>
-              <button class="preset-btn" data-preset="mirror"><strong>Mirror Match</strong><span>Misma facción</span></button>
-              <button class="preset-btn" data-preset="2v2_hard"><strong>1 + IA Difícil vs 2</strong><span>2 vs 2 cooperativo</span></button>
-              <button class="preset-btn" data-preset="ffa3"><strong>3J FFA</strong><span>Todos contra todos</span></button>
-              <button class="preset-btn" data-preset="ffa4"><strong>4J FFA</strong><span>4 esquinas</span></button>
-            </div>
-
-            <div class="menu-section-label">2. PARTICIPANTES, COLORES Y EQUIPOS (${activeSlots.length}/4 activos · ${distinctAlliances.size} equipos)</div>
-            <div class="lobby-slots">${slotsHtml}</div>
-
-            <div class="faction-ref-strip">
-              <div class="fref felswand"><strong>${fFels.name}:</strong> ${fFels.summary}</div>
-              <div class="fref vesp"><strong>${fVesp.name}:</strong> ${fVesp.summary}</div>
-              <div class="fref xiscars"><strong>${fXis.name}:</strong> ${fXis.summary}</div>
-            </div>
-
-            <div class="menu-row-2">
-              <div>
-                <div class="menu-section-label">3. MAPA</div>
-                <div class="map-grid">
-                  <button class="map-card ${this.lobbyMapId === 'rift_pass_2p' ? 'active' : ''}" data-map="rift_pass_2p" ${twoPlayerBlocked ? 'disabled' : ''}>
-                    <strong>${map2.name} · 2J</strong>
-                    <span>${twoPlayerBlocked ? 'Requiere máx. 2 jugadores activos' : map2.description}</span>
-                  </button>
-                  <button class="map-card ${this.lobbyMapId === 'crossroads_4p' ? 'active' : ''}" data-map="crossroads_4p">
-                    <strong>${map4.name} · 4J</strong>
-                    <span>${map4.description}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <div class="menu-section-label">4. MODO DE JUEGO</div>
-                <div class="mode-group">
-                  <button class="pill-btn ${this.selectedMode === 'skirmish_vp' ? 'active' : ''}" data-mode="skirmish_vp">
-                    <strong>Escaramuza (250 pts)</strong>
-                    <span>Controlá A, B, C (2/3: 1 pt/s · 3/3: 3 pts/s) + sectores de recursos</span>
-                  </button>
-                  <button class="pill-btn ${this.selectedMode === 'annihilation' ? 'active' : ''}" data-mode="annihilation">
-                    <strong>Exterminio</strong>
-                    <span>Destruí los Cuarteles rivales hasta ser el último equipo en pie</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div class="menu-controls-hint">
-              <span><strong>F1–F4:</strong> Base / F2 / Taller / Arsenal</span>
-              <span><strong>R:</strong> Reforzar</span>
-              <span><strong>T:</strong> Retirada</span>
-              <span><strong>E:</strong> Melé</span>
-              <span><strong>Q:</strong> Habilidad</span>
-              <span><strong>U:</strong> Desembarcar</span>
-              <span><strong>B:</strong> Fósforo Blanco</span>
-            </div>
-
-            ${validationError ? `<div class="lobby-error">${validationError}</div>` : ''}
-
-            <div class="menu-footer">
-              <button class="start-btn" id="btn-start-match" ${validationError ? 'disabled' : ''}>INICIAR BATALLA</button>
-            </div>
+            ${tabsHtml}
+            ${bodyHtml}
           </div>
         </div>
       `;
 
-      this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+      // Tab switcher
+      this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-menu-tab]').forEach((btn) => {
         btn.onclick = () => {
-          this.applyLobbyPreset(btn.dataset.preset as '1v1' | 'mirror' | '2v2_hard' | 'ffa3' | 'ffa4');
+          this.menuTab = btn.dataset.menuTab as 'solo' | 'online';
           renderMenu();
         };
       });
 
-      this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-slot-color]').forEach((btn) => {
-        btn.onclick = () => {
-          const slotId = Number(btn.dataset.slotColor) as TeamId;
-          const s = this.lobbySlots.find((p) => p.slot === slotId);
-          if (!s) return;
-          const curIdx = PLAYER_COLORS.findIndex((c) => c.id === s.colorId);
-          s.colorId = PLAYER_COLORS[(curIdx + 1 + PLAYER_COLORS.length) % PLAYER_COLORS.length].id;
-          renderMenu();
-        };
-      });
+      if (this.menuTab === 'solo') {
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+          btn.onclick = () => {
+            this.applyLobbyPreset(btn.dataset.preset as '1v1' | 'mirror' | '2v2_hard' | 'ffa3' | 'ffa4');
+            renderMenu();
+          };
+        });
 
-      this.menuRoot.querySelectorAll<HTMLSelectElement>('[data-slot-ctrl]').forEach((sel) => {
-        sel.onchange = () => {
-          const slotId = Number(sel.dataset.slotCtrl) as TeamId;
-          const s = this.lobbySlots.find((p) => p.slot === slotId);
-          if (!s) return;
-          const val = sel.value;
-          if (val === 'empty') {
-            s.controller = 'empty' as SlotControllerType;
-          } else if (val.startsWith('ai:')) {
-            s.controller = 'ai';
-            s.aiDifficulty = val.slice(3) as Difficulty;
-            s.name = `IA ${s.slot + 1}`;
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-slot-color]').forEach((btn) => {
+          btn.onclick = () => {
+            const slotId = Number(btn.dataset.slotColor) as TeamId;
+            const s = this.lobbySlots.find((p) => p.slot === slotId);
+            if (!s) return;
+            const curIdx = PLAYER_COLORS.findIndex((c) => c.id === s.colorId);
+            s.colorId = PLAYER_COLORS[(curIdx + 1 + PLAYER_COLORS.length) % PLAYER_COLORS.length].id;
+            renderMenu();
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLSelectElement>('[data-slot-ctrl]').forEach((sel) => {
+          sel.onchange = () => {
+            const slotId = Number(sel.dataset.slotCtrl) as TeamId;
+            const s = this.lobbySlots.find((p) => p.slot === slotId);
+            if (!s) return;
+            const val = sel.value;
+            if (val === 'empty') {
+              s.controller = 'empty' as SlotControllerType;
+            } else if (val.startsWith('ai:')) {
+              s.controller = 'ai';
+              s.aiDifficulty = val.slice(3) as Difficulty;
+              s.name = `IA ${s.slot + 1}`;
+            }
+            renderMenu();
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-slot-fac]').forEach((btn) => {
+          btn.onclick = () => {
+            const [idStr, fac] = btn.dataset.slotFac!.split(':');
+            const s = this.lobbySlots.find((p) => p.slot === Number(idStr));
+            if (!s) return;
+            s.faction = fac as FactionId;
+            renderMenu();
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLSelectElement>('[data-slot-alliance]').forEach((sel) => {
+          sel.onchange = () => {
+            const slotId = Number(sel.dataset.slotAlliance) as TeamId;
+            const s = this.lobbySlots.find((p) => p.slot === slotId);
+            if (!s) return;
+            s.alliance = Number(sel.value) as AllianceId;
+            renderMenu();
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((btn) => {
+          btn.onclick = () => {
+            if (btn.disabled) return;
+            this.lobbyMapId = btn.dataset.map as MapId;
+            renderMenu();
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+          btn.onclick = () => {
+            this.selectedMode = btn.dataset.mode as GameMode;
+            renderMenu();
+          };
+        });
+
+        const startBtn = this.menuRoot.querySelector<HTMLButtonElement>('#btn-start-match');
+        if (startBtn) {
+          startBtn.onclick = () => {
+            const curActive = this.lobbySlots.filter((s) => s.controller !== 'empty');
+            const distinctAl = new Set(curActive.map((s) => s.alliance));
+            if (curActive.length < 2 || distinctAl.size < 2) return;
+            const resolvedMap: MapId = curActive.length > 2 ? 'crossroads_4p' : this.lobbyMapId;
+            const diffRank: Record<Difficulty, number> = { easy: 0, normal: 1, hard: 2 };
+            let topDiff: Difficulty = 'normal';
+            const activeAis = curActive.filter((s) => s.controller === 'ai');
+            if (activeAis.length > 0) {
+              topDiff = activeAis.reduce<Difficulty>(
+                (best, s) =>
+                  diffRank[s.aiDifficulty ?? 'normal'] > diffRank[best]
+                    ? (s.aiDifficulty ?? 'normal')
+                    : best,
+                'easy'
+              );
+            }
+
+            this.menuRenderer = null;
+            this.menuRoot.innerHTML = '';
+            this.callbacks.onStartMatch({
+              playerFaction: this.lobbySlots[0].faction,
+              gameMode: this.selectedMode,
+              difficulty: topDiff,
+              mapId: resolvedMap,
+              players: this.lobbySlots.map((s) => ({ ...s })),
+              localPlayerId: 0,
+            });
+          };
+        }
+      } else {
+        // ONLINE TAB LISTENERS
+        const nickInput = this.menuRoot.querySelector<HTMLInputElement>('#online-nick-input');
+        nickInput?.addEventListener('input', () => {
+          this.onlineNickname = nickInput.value;
+          try {
+            localStorage.setItem('zenith_nick', this.onlineNickname);
+          } catch {
+            // ignore
           }
-          renderMenu();
+        });
+
+        const joinInput = this.menuRoot.querySelector<HTMLInputElement>('#online-join-input');
+        joinInput?.addEventListener('input', () => {
+          this.onlineJoinCode = joinInput.value;
+        });
+
+        const triggerJoin = () => {
+          const code = joinInput?.value ?? this.onlineJoinCode;
+          const nick = nickInput?.value ?? this.onlineNickname;
+          this.callbacks.onJoinOnlineRoom?.(code, nick || 'Invitado');
         };
-      });
 
-      this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-slot-fac]').forEach((btn) => {
-        btn.onclick = () => {
-          const [idStr, fac] = btn.dataset.slotFac!.split(':');
-          const s = this.lobbySlots.find((p) => p.slot === Number(idStr));
-          if (!s) return;
-          s.faction = fac as FactionId;
-          renderMenu();
-        };
-      });
-
-      this.menuRoot.querySelectorAll<HTMLSelectElement>('[data-slot-alliance]').forEach((sel) => {
-        sel.onchange = () => {
-          const slotId = Number(sel.dataset.slotAlliance) as TeamId;
-          const s = this.lobbySlots.find((p) => p.slot === slotId);
-          if (!s) return;
-          s.alliance = Number(sel.value) as AllianceId;
-          renderMenu();
-        };
-      });
-
-      this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((btn) => {
-        btn.onclick = () => {
-          if (btn.disabled) return;
-          this.lobbyMapId = btn.dataset.map as MapId;
-          renderMenu();
-        };
-      });
-
-      this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
-        btn.onclick = () => {
-          this.selectedMode = btn.dataset.mode as GameMode;
-          renderMenu();
-        };
-      });
-
-      const startBtn = this.menuRoot.querySelector<HTMLButtonElement>('#btn-start-match');
-      if (startBtn && !validationError) {
-        startBtn.onclick = () => {
-          const curActive = this.lobbySlots.filter((s) => s.controller !== 'empty');
-          const resolvedMap: MapId =
-            curActive.length > 2 ? 'crossroads_4p' : this.lobbyMapId;
-          const diffRank: Record<Difficulty, number> = { easy: 0, normal: 1, hard: 2 };
-          let topDiff: Difficulty = 'normal';
-          const activeAis = curActive.filter((s) => s.controller === 'ai');
-          if (activeAis.length > 0) {
-            topDiff = activeAis.reduce<Difficulty>(
-              (best, s) =>
-                diffRank[s.aiDifficulty ?? 'normal'] > diffRank[best]
-                  ? (s.aiDifficulty ?? 'normal')
-                  : best,
-              'easy'
-            );
-          }
-
-          this.menuRoot.innerHTML = '';
-          this.callbacks.onStartMatch({
-            playerFaction: this.lobbySlots[0].faction,
+        this.menuRoot.querySelector<HTMLButtonElement>('#btn-online-create')?.addEventListener('click', () => {
+          const nick = nickInput?.value ?? this.onlineNickname;
+          this.callbacks.onCreateOnlineRoom?.(nick || 'Anfitrión', {
+            mapId: this.lobbyMapId,
             gameMode: this.selectedMode,
-            difficulty: topDiff,
-            mapId: resolvedMap,
-            players: this.lobbySlots.map((s) => ({ ...s })),
-            localPlayerId: 0,
           });
+        });
+
+        this.menuRoot.querySelector<HTMLButtonElement>('#btn-online-join')?.addEventListener('click', triggerJoin);
+        joinInput?.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') triggerJoin();
+        });
+
+        // Connected online lobby listeners
+        const chatLog = this.menuRoot.querySelector<HTMLElement>('#online-chat-log');
+        if (chatLog) chatLog.scrollTop = chatLog.scrollHeight;
+
+        const chatInput = this.menuRoot.querySelector<HTMLInputElement>('#online-chat-input');
+        chatInput?.addEventListener('input', () => {
+          this.onlineChatDraft = chatInput.value;
+        });
+        const sendChat = () => {
+          const text = (chatInput?.value ?? this.onlineChatDraft).trim();
+          if (!text) return;
+          this.onlineChatDraft = '';
+          this.callbacks.onSendOnlineChat?.(text);
         };
+        this.menuRoot.querySelector<HTMLButtonElement>('#btn-send-chat')?.addEventListener('click', sendChat);
+        chatInput?.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') sendChat();
+        });
+
+        this.menuRoot.querySelector<HTMLButtonElement>('#btn-copy-code')?.addEventListener('click', () => {
+          if (!this.onlineView.lobby) return;
+          navigator.clipboard?.writeText(this.onlineView.lobby.roomCode).catch(() => {});
+          this.onlineCopyHint = `Código ${this.onlineView.lobby.roomCode} copiado.`;
+          renderMenu();
+        });
+
+        this.menuRoot.querySelector<HTMLButtonElement>('#btn-copy-link')?.addEventListener('click', () => {
+          if (!this.onlineView.lobby) return;
+          const url = `${window.location.origin}${window.location.pathname}?room=${this.onlineView.lobby.roomCode}`;
+          navigator.clipboard?.writeText(url).catch(() => {});
+          this.onlineCopyHint = 'Link de invitación copiado al portapapeles.';
+          renderMenu();
+        });
+
+        this.menuRoot.querySelector<HTMLButtonElement>('#btn-leave-room')?.addEventListener('click', () => {
+          this.onlineCopyHint = '';
+          this.onlineChatDraft = '';
+          this.callbacks.onLeaveOnlineRoom?.();
+        });
+
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-onl-preset]').forEach((btn) => {
+          btn.onclick = () => {
+            const preset = btn.dataset.onlPreset as '1v1' | 'mirror' | '2v2_hard' | 'ffa3' | 'ffa4';
+            this.callbacks.onUpdateOnlineLobby?.((lobby) => {
+              const connected = new Set(lobby.connectedHumanSlots);
+              if (preset === '1v1') {
+                lobby.mapId = connected.size > 2 ? 'crossroads_4p' : 'rift_pass_2p';
+                lobby.slots[0].alliance = 1;
+                lobby.slots[1].alliance = 2;
+                if (!connected.has(1)) {
+                  lobby.slots[1].controller = 'empty';
+                  lobby.slots[1].name = 'Abierto (Jugador)';
+                }
+                for (const sIdx of [2, 3] as TeamId[]) {
+                  if (!connected.has(sIdx)) {
+                    lobby.slots[sIdx].controller = 'empty';
+                    lobby.slots[sIdx].name = 'Abierto (Jugador)';
+                  }
+                }
+              } else if (preset === 'mirror') {
+                const fac = lobby.slots[0].faction;
+                lobby.slots.forEach((s) => {
+                  s.faction = fac;
+                });
+              } else if (preset === '2v2_hard') {
+                lobby.mapId = 'crossroads_4p';
+                lobby.slots[0].alliance = 1;
+                if (!connected.has(1)) {
+                  lobby.slots[1].controller = 'ai';
+                  lobby.slots[1].aiDifficulty = 'hard';
+                  lobby.slots[1].name = 'IA Aliada (Difícil)';
+                  lobby.slots[1].alliance = 1;
+                }
+                lobby.slots[2].alliance = 2;
+                lobby.slots[3].alliance = 2;
+                if (!connected.has(2) && lobby.slots[2].controller === 'empty') {
+                  lobby.slots[2].controller = 'ai';
+                  lobby.slots[2].aiDifficulty = 'normal';
+                  lobby.slots[2].name = 'IA Rival 1';
+                }
+                if (!connected.has(3) && lobby.slots[3].controller === 'empty') {
+                  lobby.slots[3].controller = 'ai';
+                  lobby.slots[3].aiDifficulty = 'normal';
+                  lobby.slots[3].name = 'IA Rival 2';
+                }
+              } else if (preset === 'ffa3' || preset === 'ffa4') {
+                lobby.mapId = 'crossroads_4p';
+                lobby.slots[0].alliance = 1;
+                lobby.slots[1].alliance = 2;
+                lobby.slots[2].alliance = 3;
+                lobby.slots[3].alliance = 4;
+                if (!connected.has(3) && preset === 'ffa3') {
+                  lobby.slots[3].controller = 'empty';
+                  lobby.slots[3].name = 'Abierto (Jugador)';
+                }
+              }
+            });
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-kick-slot]').forEach((btn) => {
+          btn.onclick = () => {
+            this.callbacks.onKickOnlineGuest?.(Number(btn.dataset.kickSlot) as TeamId);
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLSelectElement>('[data-onl-ctrl]').forEach((sel) => {
+          sel.onchange = () => {
+            const slotId = Number(sel.dataset.onlCtrl) as TeamId;
+            const val = sel.value;
+            this.callbacks.onUpdateOnlineLobby?.((lobby) => {
+              const s = lobby.slots.find((p) => p.slot === slotId);
+              if (!s || s.controller === 'human') return;
+              if (val === 'empty') {
+                s.controller = 'empty';
+                s.name = 'Abierto (Jugador)';
+              } else if (val.startsWith('ai:')) {
+                s.controller = 'ai';
+                s.aiDifficulty = val.slice(3) as Difficulty;
+                s.name = `IA ${s.slot + 1}`;
+              }
+            });
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-onl-color]').forEach((btn) => {
+          btn.onclick = () => {
+            if (btn.disabled) return;
+            const slotId = Number(btn.dataset.onlColor) as TeamId;
+            const lobby = this.onlineView.lobby;
+            if (!lobby) return;
+            const cur = lobby.slots.find((p) => p.slot === slotId);
+            if (!cur) return;
+            const curIdx = PLAYER_COLORS.findIndex((c) => c.id === cur.colorId);
+            const nextColorId =
+              PLAYER_COLORS[(curIdx + 1 + PLAYER_COLORS.length) % PLAYER_COLORS.length].id;
+            if (slotId === this.onlineView.localSlot) {
+              this.callbacks.onUpdateOnlineSelf?.({ colorId: nextColorId });
+            } else {
+              this.callbacks.onUpdateOnlineLobby?.((lb) => {
+                const s = lb.slots.find((p) => p.slot === slotId);
+                if (s) s.colorId = nextColorId;
+              });
+            }
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-onl-fac]').forEach((btn) => {
+          btn.onclick = () => {
+            if (btn.disabled) return;
+            const [idStr, fac] = btn.dataset.onlFac!.split(':');
+            const slotId = Number(idStr) as TeamId;
+            const faction = fac as FactionId;
+            if (slotId === this.onlineView.localSlot) {
+              this.callbacks.onUpdateOnlineSelf?.({ faction });
+            } else {
+              this.callbacks.onUpdateOnlineLobby?.((lb) => {
+                const s = lb.slots.find((p) => p.slot === slotId);
+                if (s) s.faction = faction;
+              });
+            }
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLSelectElement>('[data-onl-alliance]').forEach((sel) => {
+          sel.onchange = () => {
+            const slotId = Number(sel.dataset.onlAlliance) as TeamId;
+            const alliance = Number(sel.value) as AllianceId;
+            if (slotId === this.onlineView.localSlot) {
+              this.callbacks.onUpdateOnlineSelf?.({ alliance });
+            } else {
+              this.callbacks.onUpdateOnlineLobby?.((lb) => {
+                const s = lb.slots.find((p) => p.slot === slotId);
+                if (s) s.alliance = alliance;
+              });
+            }
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-onl-map]').forEach((btn) => {
+          btn.onclick = () => {
+            if (btn.disabled) return;
+            const mapId = btn.dataset.onlMap as MapId;
+            this.callbacks.onUpdateOnlineLobby?.((lb) => {
+              lb.mapId = mapId;
+            });
+          };
+        });
+
+        this.menuRoot.querySelectorAll<HTMLButtonElement>('[data-onl-mode]').forEach((btn) => {
+          btn.onclick = () => {
+            if (btn.disabled) return;
+            const mode = btn.dataset.onlMode as GameMode;
+            this.callbacks.onUpdateOnlineLobby?.((lb) => {
+              lb.gameMode = mode;
+            });
+          };
+        });
+
+        this.menuRoot.querySelector<HTMLButtonElement>('#btn-start-online')?.addEventListener('click', () => {
+          this.onlineCopyHint = '';
+          this.callbacks.onStartOnlineMatch?.();
+        });
+      }
+
+      // Restore focus & selection range if user was typing in an online input
+      if (
+        focusedId &&
+        (focusedId === 'online-nick-input' ||
+          focusedId === 'online-join-input' ||
+          focusedId === 'online-chat-input')
+      ) {
+        const el = this.menuRoot.querySelector<HTMLInputElement>(`#${focusedId}`);
+        if (el && !el.disabled) {
+          el.focus();
+          if (selStart !== null && selEnd !== null) {
+            try {
+              el.setSelectionRange(selStart, selEnd);
+            } catch {
+              // ignore
+            }
+          }
+        }
       }
     };
 
+    this.menuRenderer = renderMenu;
     renderMenu();
   }
 
@@ -547,8 +1125,13 @@ export class GameHUD {
     sim: GameSimulation,
     controller: RTSController,
     renderer: GameRenderer,
-    audio: TacticalAudio
+    audio: TacticalAudio,
+    onlineMeta?: { isOnline: boolean; role: 'host' | 'guest' | null }
   ): void {
+    this.menuRenderer = null;
+    this.menuRoot.innerHTML = '';
+    this.onlineModeActive = Boolean(onlineMeta?.isOnline);
+    this.onlineRole = onlineMeta?.role ?? null;
     this.victoryShown = false;
     this.isPaused = false;
     this.toasts = [];
@@ -682,6 +1265,7 @@ export class GameHUD {
             </button>
           </div>
           <div class="top-right-controls">
+            <span class="net-badge hidden" id="hud-net-badge">P2P</span>
             <span class="match-clock" id="hud-clock">00:00</span>
             <span class="mode-badge">${sim.gameMode === 'skirmish_vp' ? 'ESCARAMUZA' : 'EXTERMINIO'} · ${diffNames[sim.difficulty]}</span>
             <button class="icon-btn" id="btn-mute" title="Silenciar / activar audio">SFX</button>
@@ -751,12 +1335,12 @@ export class GameHUD {
 
       <div class="modal-overlay hidden" id="hud-pause-modal">
         <div class="modal-box">
-          <h2>PARTIDA EN PAUSA</h2>
-          <p class="modal-sub">Mapa: ${sim.map.name} · ${sim.activePlayerIds.length}J (${orderedAlliances.length} equipos)<br/>${playerSummary}</p>
+          <h2>${this.onlineModeActive ? 'MENÚ DE PARTIDA (ONLINE)' : 'PARTIDA EN PAUSA'}</h2>
+          <p class="modal-sub">Mapa: ${sim.map.name} · ${sim.activePlayerIds.length}J (${orderedAlliances.length} equipos)<br/>${escapeHtml(playerSummary)}${this.onlineModeActive ? '<br/><strong style="color:#ffe08a">En partida online el combate continúa en vivo.</strong>' : ''}</p>
           <div class="modal-actions">
             <button class="start-btn" id="btn-resume">REANUDAR</button>
-            <button class="secondary-btn" id="btn-restart">REINICIAR</button>
-            <button class="secondary-btn" id="btn-to-menu">MENÚ PRINCIPAL</button>
+            ${this.onlineModeActive ? '' : '<button class="secondary-btn" id="btn-restart">REINICIAR</button>'}
+            <button class="secondary-btn" id="btn-to-menu">${this.onlineModeActive ? 'ABANDONAR PARTIDA' : 'MENÚ PRINCIPAL'}</button>
           </div>
         </div>
       </div>
@@ -772,6 +1356,7 @@ export class GameHUD {
       nacar: this.hudRoot.querySelector('#hud-nacar'),
       nacarInc: this.hudRoot.querySelector('#hud-nacar-inc'),
       pop: this.hudRoot.querySelector('#hud-pop'),
+      netBadge: this.hudRoot.querySelector('#hud-net-badge'),
       clock: this.hudRoot.querySelector('#hud-clock'),
       phosBtn: this.hudRoot.querySelector('#btn-phosphorus'),
       phosMeta: this.hudRoot.querySelector('#hud-phos-meta'),
@@ -885,7 +1470,7 @@ export class GameHUD {
         this.activeController.selectOnlySquad(Number(target.dataset.pickSq));
       } else if (target.dataset.cancelQ) {
         const bldgId = target.dataset.bldgId ? Number(target.dataset.bldgId) : undefined;
-        this.activeSim.dispatch({
+        this.dispatchCmd({
           type: 'cancel_production',
           team: this.activeSim.localPlayerId,
           buildingId: bldgId,
@@ -936,7 +1521,7 @@ export class GameHUD {
         this.activeController.enterBuildStructureMode(btn.dataset.build as BuildingKind);
       } else if (btn.dataset.train) {
         const bldgId = btn.dataset.bldgId ? Number(btn.dataset.bldgId) : undefined;
-        const res = this.activeSim.dispatch({
+        const res = this.dispatchCmd({
           type: 'train_unit',
           team: this.activeSim.localPlayerId,
           buildingId: bldgId,
@@ -948,7 +1533,7 @@ export class GameHUD {
           this.activeAudio.playClick(620);
         }
       } else if (btn.dataset.upgrade) {
-        const res = this.activeSim.dispatch({
+        const res = this.dispatchCmd({
           type: 'research_upgrade',
           team: this.activeSim.localPlayerId,
           upgradeId: btn.dataset.upgrade as UpgradeId,
@@ -960,7 +1545,7 @@ export class GameHUD {
         }
       } else if (btn.dataset.cancelQ) {
         const bldgId = btn.dataset.bldgId ? Number(btn.dataset.bldgId) : undefined;
-        this.activeSim.dispatch({
+        this.dispatchCmd({
           type: 'cancel_production',
           team: this.activeSim.localPlayerId,
           buildingId: bldgId,
@@ -996,8 +1581,10 @@ export class GameHUD {
       this.callbacks.onTogglePause();
     this.hudRoot.querySelector<HTMLButtonElement>('#btn-resume')!.onclick = () =>
       this.callbacks.onTogglePause();
-    this.hudRoot.querySelector<HTMLButtonElement>('#btn-restart')!.onclick = () =>
-      this.callbacks.onStartMatch(sim.config);
+    const restartBtn = this.hudRoot.querySelector<HTMLButtonElement>('#btn-restart');
+    if (restartBtn) {
+      restartBtn.onclick = () => this.callbacks.onStartMatch(sim.config);
+    }
     this.hudRoot.querySelector<HTMLButtonElement>('#btn-to-menu')!.onclick = () =>
       this.callbacks.onReturnToMenu();
 
@@ -1034,6 +1621,32 @@ export class GameHUD {
   setPaused(paused: boolean): void {
     this.isPaused = paused;
     this.els.pauseModal?.classList.toggle('hidden', !paused);
+  }
+
+  updateNetworkBadge(opts: {
+    isOnline: boolean;
+    role: 'host' | 'guest' | null;
+    pingMs: number;
+    waitingForPeers: boolean;
+    desynced: boolean;
+  }): void {
+    const el = this.els.netBadge;
+    if (!el) return;
+    if (!opts.isOnline) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.classList.remove('hidden', 'ok', 'wait', 'desync');
+    if (opts.desynced) {
+      el.classList.add('desync');
+      el.textContent = 'DESYNC';
+    } else if (opts.waitingForPeers) {
+      el.classList.add('wait');
+      el.textContent = 'ESPERANDO RED...';
+    } else {
+      el.classList.add('ok');
+      el.textContent = opts.role === 'host' ? 'HOST P2P' : `P2P · ${opts.pingMs || '--'}ms`;
+    }
   }
 
   pushToast(message: string, severity: 'info' | 'warning' | 'danger' = 'info', pos?: Vec2): void {
@@ -2182,7 +2795,7 @@ export class GameHUD {
         const status = isWin ? 'VICTORIA' : p.eliminated ? 'ELIMINADO' : 'DERROTA';
         return `
           <tr class="${isWin ? 'win-row' : ''}">
-            <td><span class="vt-dot" style="background:${p.colorCss}"></span>${p.name}</td>
+            <td><span class="vt-dot" style="background:${p.colorCss}"></span>${escapeHtml(p.name)}</td>
             <td>${FACTIONS[p.faction].name}</td>
             <td>Eq. ${p.alliance}</td>
             <td>${sim.stats.modelsKilled[pid]}</td>
@@ -2209,14 +2822,26 @@ export class GameHUD {
           <tbody>${playerRows}</tbody>
         </table>
         <div class="modal-actions">
-          <button class="start-btn" id="btn-rematch">REVANCHA</button>
-          <button class="secondary-btn" id="btn-switch">SALA DE ESCARAMUZA</button>
+          ${
+            this.onlineModeActive
+              ? this.onlineRole === 'host'
+                ? `<button class="start-btn" id="btn-back-to-room">VOLVER A LA SALA</button>
+                   <button class="secondary-btn" id="btn-switch">SALIR AL MENÚ</button>`
+                : `<div class="guest-wait-note">Esperando a que el anfitrión vuelva a la sala...</div>
+                   <button class="secondary-btn" id="btn-switch">SALIR AL MENÚ</button>`
+              : `<button class="start-btn" id="btn-rematch">REVANCHA</button>
+                 <button class="secondary-btn" id="btn-switch">SALA DE ESCARAMUZA</button>`
+          }
         </div>
       </div>
     `;
 
-    modal.querySelector<HTMLButtonElement>('#btn-rematch')!.onclick = () =>
-      this.callbacks.onStartMatch(sim.config);
+    modal.querySelector<HTMLButtonElement>('#btn-rematch')?.addEventListener('click', () =>
+      this.callbacks.onStartMatch(sim.config)
+    );
+    modal.querySelector<HTMLButtonElement>('#btn-back-to-room')?.addEventListener('click', () =>
+      this.callbacks.onReturnToOnlineLobby?.()
+    );
     modal.querySelector<HTMLButtonElement>('#btn-switch')!.onclick = () =>
       this.callbacks.onReturnToMenu();
   }
