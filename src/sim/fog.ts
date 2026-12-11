@@ -12,6 +12,7 @@ import {
   StrategicPointState,
   TeamId,
   TunnelLink,
+  UpgradeId,
   Vec2,
   clamp,
   distSq,
@@ -91,6 +92,18 @@ export class FogOfWar {
   }
 
   private lastSquads: SquadState[] = [];
+  private upgradesRef: [Set<UpgradeId>, Set<UpgradeId>, Set<UpgradeId>, Set<UpgradeId>] | null = null;
+
+  setUpgradesRef(upgrades: [Set<UpgradeId>, Set<UpgradeId>, Set<UpgradeId>, Set<UpgradeId>]): void {
+    this.upgradesRef = upgrades;
+  }
+
+  isSquadCloaked(squad: SquadState): boolean {
+    if (squad.inCombatTimer > 0 || squad.isMoving || squad.isRetreating) return false;
+    if (squad.underground !== null || squad.embarkedInSquadId !== null) return false;
+    if (!getUnitDef(squad.defId).opticalCamo) return false;
+    return Boolean(this.upgradesRef?.[squad.team]?.has('xis_optical_camo'));
+  }
 
   update(
     dt: number,
@@ -298,17 +311,15 @@ export class FogOfWar {
     if (squad.underground !== null) return false;
     if (squad.status.revealedTimer > 0) return true;
     if (!this.isPosVisible(viewerTeam, squad.pos)) return false;
-    // Xiscar optical camo: stationary in cover & out of combat -> only spotted at close range
-    if (squad.inCombatTimer <= 0 && !squad.isMoving && squad.coverLevel !== 'none' && !squad.isRetreating) {
-      if (getUnitDef(squad.defId).opticalCamo) {
-        const r2 = 16 * 16;
-        for (const s of this.lastSquads) {
-          if (!this.isAllied(s.team, viewerTeam) || s.underground || s.embarkedInSquadId !== null) continue;
-          if (!s.soldiers.some((m) => m.alive)) continue;
-          if (distSq(s.pos, squad.pos) <= r2) return true;
-        }
-        return false;
+    // Xiscar optical camo (Arsenal upgrade): invisible while stationary & out of combat, detected only at close range
+    if (this.isSquadCloaked(squad)) {
+      const r2 = 16 * 16;
+      for (const s of this.lastSquads) {
+        if (!this.isAllied(s.team, viewerTeam) || s.underground || s.embarkedInSquadId !== null) continue;
+        if (!s.soldiers.some((m) => m.alive)) continue;
+        if (distSq(s.pos, squad.pos) <= r2) return true;
       }
+      return false;
     }
     return true;
   }

@@ -563,7 +563,7 @@ export class SkirmishAI {
 
     const order: UpgradeId[] =
       arsenal.faction === 'xiscars'
-        ? ['xis_thermal_capacitors']
+        ? ['xis_thermal_capacitors', 'xis_optical_camo']
         : arsenal.faction === 'felswand'
         ? enemyHasArmor
           ? [

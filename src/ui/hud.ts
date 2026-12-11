@@ -1251,7 +1251,7 @@ export class GameHUD {
             <button class="phosphorus-btn" id="btn-air-drop" title="Despliegue VTOL [Z] — Seleccioná hasta ${AIR_CONFIG.drop.capacity} escuadras junto al Módulo y soltalas en cualquier punto del mapa. El VTOL es vulnerable al soltar.">
               <span>✈ VTOL [Z]</span><strong id="hud-air-drop-meta">${AIR_CONFIG.drop.costReq}R</strong>
             </button>
-            <button class="phosphorus-btn" id="btn-air-uav" title="UAV aerotransportados [X] — Un VTOL de apoyo suelta 2 drones de ruedas con ametralladora (requiere F2).">
+            <button class="phosphorus-btn" id="btn-air-uav" title="UAV blindado aerotransportado [X] — Un VTOL de apoyo suelta 1 UAV blindado de ruedas con autocañón (requiere F2).">
               <span>⛶ UAV [X]</span><strong id="hud-air-uav-meta">${AIR_CONFIG.uav.costReq}R</strong>
             </button>
             <button class="phosphorus-btn" id="btn-air-kami" title="Dron suicida [K] — Munición merodeadora: daño devastador a vehículos, búnkeres e infantería (requiere F2). Shift = lanzar varios.">

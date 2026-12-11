@@ -1479,17 +1479,25 @@ describe('Xiscars — Fase 1 (Activos, Guardia Humana, Autómata)', () => {
     expect(sim.resources[0].req).toBeLessThanOrEqual(before.req - 150);
   });
 
-  it('Camuflaje óptico: la Guardia quieta en cobertura no es visible a distancia', () => {
+  it('Camuflaje óptico (mejora del Arsenal): la Guardia quieta se vuelve invisible a distancia', () => {
     const sim = mk();
     sim.squads = sim.squads.filter((q) => q.team !== 1);
     const hq = sim.getHQ(1)!;
     const guard = sim.spawnSquad(0, 'xiscars_guardia', { x: hq.pos.x - 30, z: hq.pos.z });
     const spotter = sim.spawnSquad(1, 'vesp_levas', { x: hq.pos.x - 60, z: hq.pos.z });
-    guard.coverLevel = 'heavy';
     guard.isMoving = false;
     guard.inCombatTimer = 0;
+
+    // Sin investigar Camuflaje en el Arsenal, es visible normalmente
+    sim.fog.update(0.1, sim.nav, sim.buildings, sim.squads, sim.strategicPoints, sim.tunnels, sim.hazards);
+    expect(sim.fog.isSquadVisibleTo(guard, 1)).toBe(true);
+
+    // Con la mejora Camuflaje investigada, se oculta al quedarse quieta (sin necesidad de cobertura)
+    sim.upgrades[0].add('xis_optical_camo');
     sim.fog.update(0.1, sim.nav, sim.buildings, sim.squads, sim.strategicPoints, sim.tunnels, sim.hazards);
     expect(sim.fog.isSquadVisibleTo(guard, 1)).toBe(false);
+
+    // A corta distancia (<16m) el enemigo la detecta
     spotter.pos = { x: guard.pos.x - 10, z: guard.pos.z };
     sim.fog.update(0.1, sim.nav, sim.buildings, sim.squads, sim.strategicPoints, sim.tunnels, sim.hazards);
     expect(sim.fog.isSquadVisibleTo(guard, 1)).toBe(true);

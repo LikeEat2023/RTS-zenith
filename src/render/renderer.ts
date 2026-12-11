@@ -1506,6 +1506,9 @@ export class GameRenderer {
       } else if (sq.digging || sq.order.type === 'build_structure' || sq.order.type === 'build_wire') {
         vis.statusAura.visible = true;
         (vis.statusAura.material as THREE.MeshBasicMaterial).color.setHex(0xffa438);
+      } else if (sim.fog.isSquadCloaked(sq)) {
+        vis.statusAura.visible = true;
+        (vis.statusAura.material as THREE.MeshBasicMaterial).color.setHex(0x4fd5ff);
       } else {
         vis.statusAura.visible = false;
       }

@@ -224,6 +224,7 @@ export class GameSimulation {
     this.nav = new NavGrid(this.map);
     const activePlayers = this.activePlayerIds.map((id) => this.players[id]);
     this.fog = new FogOfWar(this.map, activePlayers);
+    this.fog.setUpgradesRef(this.upgrades);
 
     this.resources = [
       makeDefaultRes(startingVp),

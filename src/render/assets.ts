@@ -710,6 +710,8 @@ export class AssetRegistry {
         antenna.position.set(-0.42, 1.65, -0.78);
         g.add(antenna);
 
+        // Single larger armored combat UAV
+        g.scale.setScalar(1.65);
         return g;
       }
 

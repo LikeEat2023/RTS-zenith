@@ -76,6 +76,7 @@ export type UpgradeId =
   | 'vesp_war_propaganda'
   // Xiscars Arsenal
   | 'xis_thermal_capacitors'
+  | 'xis_optical_camo'
   | 'xis_cas_wing';
 
 export type AbilityId =
