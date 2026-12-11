@@ -15,6 +15,7 @@ import {
   SquadState,
   Vec2,
   clamp,
+  dist,
 } from '../sim/types';
 import { AssetRegistry } from './assets';
 import { VFXManager } from './vfx';
@@ -50,6 +51,18 @@ interface RenderedTunnel {
   linkLine: THREE.Line;
 }
 
+interface RenderedAirUnit {
+  group: THREE.Group;
+  mesh: THREE.Group;
+  shadow: THREE.Mesh;
+  hpBarGroup: THREE.Group;
+  hpFill: THREE.Mesh;
+  curAlt: number;
+  curPitch: number;
+  curNacellePitch: number;
+  curDoorOpen: number;
+}
+
 export interface AbilityPreviewState {
   origin: Vec2;
   target: Vec2;
@@ -58,6 +71,11 @@ export interface AbilityPreviewState {
   valid: boolean;
   isTunnelOrDrill: boolean;
   isPhosphorus?: boolean;
+  casRect?: {
+    length: number;
+    width: number;
+    facing: number;
+  };
 }
 
 export interface PlacementPreviewState {
@@ -104,6 +122,7 @@ export class GameRenderer {
   private rallyMarker!: THREE.Mesh;
   private spVisuals = new Map<string, RenderedStrategicPoint>();
   private squadVisuals = new Map<number, RenderedSquad>();
+  private airVisuals = new Map<number, RenderedAirUnit>();
   private tunnelVisuals = new Map<number, RenderedTunnel>();
 
   // Ability targeting preview meshes
@@ -111,6 +130,7 @@ export class GameRenderer {
   private previewRangeRing!: THREE.Mesh;
   private previewAoeRing!: THREE.Mesh;
   private previewLine!: THREE.Line;
+  private previewCasRect!: THREE.Group;
 
   // Building / Wire placement ghost preview
   private placementGroup = new THREE.Group();
@@ -708,7 +728,60 @@ export class GameRenderer {
       new THREE.LineDashedMaterial({ color: 0xffaa33, dashSize: 1.5, gapSize: 1.0 })
     );
 
-    this.previewGroup.add(this.previewRangeRing, this.previewAoeRing, this.previewLine);
+    // Rectangular CAS strafe corridor preview (unit 1x1 plane + border + 3 flight direction chevrons)
+    this.previewCasRect = new THREE.Group();
+    const casFill = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({
+        color: 0xff4550,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    casFill.rotation.x = -Math.PI / 2;
+
+    const casBorderPts = [
+      new THREE.Vector3(-0.5, 0.04, -0.5),
+      new THREE.Vector3(0.5, 0.04, -0.5),
+      new THREE.Vector3(0.5, 0.04, 0.5),
+      new THREE.Vector3(-0.5, 0.04, 0.5),
+      new THREE.Vector3(-0.5, 0.04, -0.5),
+    ];
+    const casBorder = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(casBorderPts),
+      new THREE.LineBasicMaterial({ color: 0xff6b72, transparent: true, opacity: 0.92 })
+    );
+
+    const casChevrons = new THREE.Group();
+    const chevMat = new THREE.MeshBasicMaterial({
+      color: 0xffb35c,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const chevShape = new THREE.Shape();
+    chevShape.moveTo(0, 0.07);
+    chevShape.lineTo(-0.34, -0.02);
+    chevShape.lineTo(-0.22, -0.02);
+    chevShape.lineTo(0, 0.042);
+    chevShape.lineTo(0.22, -0.02);
+    chevShape.lineTo(0.34, -0.02);
+    chevShape.closePath();
+    const chevGeo = new THREE.ShapeGeometry(chevShape);
+    chevGeo.rotateX(Math.PI / 2); // +Y maps to +Z (flight direction)
+    for (const cz of [-0.3, 0.0, 0.3]) {
+      const ch = new THREE.Mesh(chevGeo, chevMat);
+      ch.position.set(0, 0.06, cz);
+      casChevrons.add(ch);
+    }
+
+    this.previewCasRect.add(casFill, casBorder, casChevrons);
+    this.previewCasRect.visible = false;
+
+    this.previewGroup.add(this.previewRangeRing, this.previewAoeRing, this.previewLine, this.previewCasRect);
     this.previewGroup.visible = false;
     this.scene.add(this.previewGroup);
 
@@ -849,6 +922,13 @@ export class GameRenderer {
     }
     this.squadBadges.clear();
 
+    // Clear old air units
+    for (const [, av] of this.airVisuals) {
+      this.scene.remove(av.group);
+      this.scene.remove(av.shadow);
+    }
+    this.airVisuals.clear();
+
     // Clear old tunnels
     for (const [, tv] of this.tunnelVisuals) {
       this.scene.remove(tv.entry, tv.exit, tv.linkLine);
@@ -941,6 +1021,7 @@ export class GameRenderer {
     this.syncWires(sim, me);
     this.syncTunnels(sim, me);
     this.syncSquads(sim, dt, selectedSquadIds, squadGroupMap, me);
+    this.syncAirUnits(sim, dt, me);
     this.syncAbilityPreview(abilityPreview);
     this.syncPlacementPreview(placementPreview);
     this.syncCoverPreview(coverPreview);
@@ -1719,15 +1800,30 @@ export class GameRenderer {
       this.previewRangeRing.scale.set(preview.range, preview.range, 1);
     }
 
-    const aoe = Math.max(2.2, preview.aoeRadius);
-    this.previewAoeRing.position.set(preview.target.x, ty, preview.target.z);
-    this.previewAoeRing.scale.set(aoe, aoe, 1);
-    const aoeColor = preview.isPhosphorus
-      ? 0xff4550
-      : preview.valid
-        ? 0x62ff7a
-        : 0xff4c4c;
-    (this.previewAoeRing.material as THREE.MeshBasicMaterial).color.setHex(aoeColor);
+    const isCasRect = Boolean(preview.casRect);
+    this.previewCasRect.visible = isCasRect;
+    this.previewAoeRing.visible = !isCasRect;
+
+    if (preview.casRect) {
+      const { length, width, facing } = preview.casRect;
+      // Offset center slightly forward along pass (+10m) to match gunLead sweep
+      const cx = preview.target.x + Math.sin(facing) * 10;
+      const cz = preview.target.z + Math.cos(facing) * 10;
+      const cy = getTerrainHeight(cx, cz, this.currentMap) + 0.45;
+      this.previewCasRect.position.set(cx, cy, cz);
+      this.previewCasRect.rotation.y = facing;
+      this.previewCasRect.scale.set(width, 1, length);
+    } else {
+      const aoe = Math.max(2.2, preview.aoeRadius);
+      this.previewAoeRing.position.set(preview.target.x, ty, preview.target.z);
+      this.previewAoeRing.scale.set(aoe, aoe, 1);
+      const aoeColor = preview.isPhosphorus
+        ? 0xff4550
+        : preview.valid
+          ? 0x62ff7a
+          : 0xff4c4c;
+      (this.previewAoeRing.material as THREE.MeshBasicMaterial).color.setHex(aoeColor);
+    }
 
     this.previewLine.visible = preview.isTunnelOrDrill;
     if (preview.isTunnelOrDrill) {
@@ -1739,6 +1835,207 @@ export class GameRenderer {
       (this.previewLine.material as THREE.LineDashedMaterial).color.setHex(
         preview.valid ? 0xffa838 : 0xff4c4c
       );
+    }
+  }
+
+  private syncAirUnits(sim: GameSimulation, dt: number, me: number): void {
+    const aliveIds = new Set<number>();
+
+    for (const air of sim.airUnits) {
+      if (air.hp <= 0) continue;
+      aliveIds.add(air.id);
+
+      let vis = this.airVisuals.get(air.id);
+      if (!vis) {
+        const colHex = sim.getPlayerColorHex(air.team);
+        const group = new THREE.Group();
+        const mesh = this.assets.createAirMesh(air.kind, colHex);
+        group.add(mesh);
+
+        // Ground shadow projected beneath the aircraft
+        const shadowRadius = air.kind === 'kamikaze' ? 1.5 : 4.2;
+        const shadow = new THREE.Mesh(
+          new THREE.CircleGeometry(shadowRadius, 20),
+          new THREE.MeshBasicMaterial({
+            color: 0x05070a,
+            transparent: true,
+            opacity: 0.42,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        shadow.rotation.x = -Math.PI / 2;
+
+        // Floating world-space HP bar above aircraft
+        const hpBarGroup = new THREE.Group();
+        const barW = air.kind === 'kamikaze' ? 2.0 : 5.2;
+        const hpBg = new THREE.Mesh(
+          new THREE.PlaneGeometry(barW, 0.42),
+          new THREE.MeshBasicMaterial({ color: 0x10141c, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
+        );
+        const hpFill = new THREE.Mesh(
+          new THREE.PlaneGeometry(barW - 0.12, 0.28),
+          new THREE.MeshBasicMaterial({ color: colHex, side: THREE.DoubleSide })
+        );
+        hpFill.position.z = 0.02;
+        hpBarGroup.add(hpBg, hpFill);
+        hpBarGroup.position.set(0, air.kind === 'kamikaze' ? 1.5 : 4.6, 0);
+        group.add(hpBarGroup);
+
+        this.scene.add(group);
+        this.scene.add(shadow);
+
+        const initAlt = air.kind === 'kamikaze' ? 5.8 : air.kind === 'vtol_cas' ? 17.5 : 14.0;
+        vis = {
+          group,
+          mesh,
+          shadow,
+          hpBarGroup,
+          hpFill,
+          curAlt: initAlt,
+          curPitch: 0,
+          curNacellePitch: 1.25,
+          curDoorOpen: 0,
+        };
+        this.airVisuals.set(air.id, vis);
+      }
+
+      const visible = sim.isAllied(me as 0 | 1 | 2 | 3, air.team) || sim.fog.isPosVisible(me as 0 | 1 | 2 | 3, air.pos);
+      vis.group.visible = visible;
+      vis.shadow.visible = visible;
+      if (!visible) continue;
+
+      const groundY = getTerrainHeight(air.pos.x, air.pos.z, this.currentMap);
+      const lerpRate = Math.min(1, dt * 6.5);
+
+      let targetAlt = 14.0;
+      let targetPitch = 0;
+      let targetNacellePitch = 1.25; // 0 = vertical hover/landing, +1.3 = horizontal forward flight
+      let targetDoorOpen = 0;
+      let showGear = false;
+      let flameScale = 1.0;
+
+      if (air.kind === 'vtol_transport' || air.kind === 'vtol_uav') {
+        const dTarget = dist(air.pos, air.target);
+        if (air.phase === 'inbound') {
+          // Smooth descent & landing flare as VTOL approaches drop/pickup point
+          const approachT = clamp(dTarget / 38, 0, 1);
+          targetAlt = 0.25 + approachT * 13.75;
+          targetNacellePitch = approachT * 1.25;
+          targetPitch = approachT < 0.85 ? -0.16 * (1 - approachT) : 0.1;
+          showGear = dTarget < 34;
+          flameScale = 0.85 + (1 - approachT) * 0.65;
+        } else if (air.phase === 'deploying') {
+          // Landed on the ground with troop doors wide open & thrusters idling!
+          targetAlt = 0.18;
+          targetNacellePitch = 0;
+          targetPitch = 0;
+          targetDoorOpen = 1;
+          showGear = true;
+          flameScale = 0.55 + Math.sin(air.fxTimer * 18) * 0.12;
+        } else {
+          // Outbound: doors shut, rapid liftoff, nacelles tilt forward & streak away!
+          const departT = clamp(dTarget / 30, 0, 1);
+          targetAlt = 1.2 + departT * 15.5;
+          targetNacellePitch = 0.25 + departT * 1.1;
+          targetPitch = 0.22 * (1 - departT * 0.4);
+          targetDoorOpen = 0;
+          showGear = dTarget < 12;
+          flameScale = 1.35 + Math.sin(air.fxTimer * 24) * 0.18;
+        }
+
+        // Hide slung UAV cargo once deployed
+        const slung = vis.mesh.userData.slungCargo as THREE.Mesh | undefined;
+        if (slung) {
+          slung.visible = air.phase !== 'outbound';
+        }
+      } else if (air.kind === 'vtol_cas') {
+        if (air.phase === 'inbound') {
+          targetAlt = 17.5;
+          targetPitch = 0.08;
+          targetNacellePitch = 1.35;
+          flameScale = 1.25;
+        } else if (air.phase === 'strafing') {
+          targetAlt = 10.5;
+          targetPitch = 0.18;
+          targetNacellePitch = 1.2;
+          flameScale = 1.65 + Math.sin(air.fxTimer * 30) * 0.25;
+        } else {
+          targetAlt = 22.0;
+          targetPitch = -0.22;
+          targetNacellePitch = 1.4;
+          flameScale = 1.5;
+        }
+      } else {
+        // Kamikaze loitering munition drone
+        const dTarget = dist(air.pos, air.target);
+        const diveT = clamp(dTarget / 22, 0, 1);
+        targetAlt = 1.0 + diveT * 5.2;
+        targetPitch = (1 - diveT) * 0.45 + 0.1;
+        const rotors = vis.mesh.userData.rotors as THREE.Mesh[] | undefined;
+        if (rotors) {
+          for (const r of rotors) r.rotation.z += dt * 28;
+        }
+      }
+
+      vis.curAlt += (targetAlt - vis.curAlt) * lerpRate;
+      vis.curPitch += (targetPitch - vis.curPitch) * lerpRate;
+      vis.curNacellePitch += (targetNacellePitch - vis.curNacellePitch) * lerpRate;
+      vis.curDoorOpen += (targetDoorOpen - vis.curDoorOpen) * Math.min(1, dt * 8.0);
+
+      vis.group.position.set(air.pos.x, groundY + vis.curAlt, air.pos.z);
+      vis.group.rotation.y = air.facing;
+      vis.mesh.rotation.x = vis.curPitch;
+
+      // Animate tilt-jet nacelles, thruster flame cones, doors & landing gear
+      const nacL = vis.mesh.userData.nacelleL as THREE.Group | undefined;
+      const nacR = vis.mesh.userData.nacelleR as THREE.Group | undefined;
+      if (nacL && nacR) {
+        nacL.rotation.x = vis.curNacellePitch;
+        nacR.rotation.x = vis.curNacellePitch;
+        const flL = nacL.userData.flame as THREE.Mesh | undefined;
+        const flR = nacR.userData.flame as THREE.Mesh | undefined;
+        if (flL && flR) {
+          const jitter = 0.92 + Math.sin(air.fxTimer * 35) * 0.12;
+          flL.scale.set(1, flameScale * jitter, 1);
+          flR.scale.set(1, flameScale * jitter, 1);
+        }
+      }
+
+      const doorL = vis.mesh.userData.doorL as THREE.Group | undefined;
+      const doorR = vis.mesh.userData.doorR as THREE.Group | undefined;
+      if (doorL && doorR) {
+        doorL.rotation.z = -vis.curDoorOpen * 1.75;
+        doorR.rotation.z = vis.curDoorOpen * 1.75;
+      }
+
+      const gear = vis.mesh.userData.gear as THREE.Group | undefined;
+      if (gear) {
+        gear.visible = showGear;
+      }
+
+      // Ground shadow shrinks slightly with altitude
+      const shadowScale = clamp(1.15 - vis.curAlt * 0.028, 0.48, 1.15);
+      vis.shadow.position.set(air.pos.x, groundY + 0.16, air.pos.z);
+      vis.shadow.scale.set(shadowScale, shadowScale, 1);
+      (vis.shadow.material as THREE.MeshBasicMaterial).opacity = clamp(0.55 - vis.curAlt * 0.018, 0.18, 0.52);
+
+      // HP bar faces camera when damaged or vulnerable
+      const hpRatio = clamp(air.hp / Math.max(1, air.maxHp), 0, 1);
+      vis.hpBarGroup.visible = hpRatio < 0.99 || air.phase === 'deploying' || air.phase === 'strafing';
+      if (vis.hpBarGroup.visible) {
+        vis.hpBarGroup.quaternion.copy(this.camera.quaternion);
+        vis.hpFill.scale.x = Math.max(0.01, hpRatio);
+      }
+    }
+
+    // Cleanup destroyed / exited aircraft
+    for (const [id, vis] of this.airVisuals) {
+      if (!aliveIds.has(id)) {
+        this.scene.remove(vis.group);
+        this.scene.remove(vis.shadow);
+        this.airVisuals.delete(id);
+      }
     }
   }
 }

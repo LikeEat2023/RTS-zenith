@@ -2555,7 +2555,7 @@ export class GameHUD {
     } else if (tm.kind === 'kamikaze') {
       tipEl.textContent = '✸ DRON SUICIDA: clic izquierdo sobre el objetivo (Shift = lanzar varios).';
     } else if (tm.kind === 'cas') {
-      tipEl.textContent = '⚔ CAS: clic izquierdo en el punto de ataque (la pasada entra desde tu base).';
+      tipEl.textContent = '⚔ PASADA CAS: clic izq. para atacar (Q/E, R, Shift+Rueda o clic izq. + arrastrar para orientar el rectángulo).';
     } else if (tm.kind === 'melee_charge') {
       tipEl.textContent = 'Cuerpo a Cuerpo: clic izquierdo sobre la unidad enemiga objetivo.';
     } else if (tm.kind === 'ability' && ab) {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { BuildingKind, FactionId } from '../sim/types';
+import { AirUnitKind, BuildingKind, FactionId } from '../sim/types';
 
 function flatMat(
   color: number,
@@ -77,6 +77,270 @@ export class AssetRegistry {
       }
     });
     return group;
+  }
+
+  createAirMesh(kind: AirUnitKind, colorHex: number): THREE.Group {
+    const glbKey = `air_${kind}`;
+    const glb = this.glbTemplates.get(glbKey);
+    if (glb) return glb.clone(true);
+
+    const group =
+      kind === 'kamikaze'
+        ? this.buildKamikazeDroneMesh(colorHex)
+        : this.buildVtolMesh(kind, colorHex);
+
+    group.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        child.castShadow = true;
+        child.receiveShadow = false;
+      }
+    });
+    return group;
+  }
+
+  private buildVtolMesh(kind: 'vtol_transport' | 'vtol_uav' | 'vtol_cas', colorHex: number): THREE.Group {
+    // Tilt-jet Xiscar VTOL (high wings, twin pivoting wingtip jet nacelles, H-tail, landing gear, side troop doors, nose gun)
+    const g = new THREE.Group();
+    const hull = flatMat(kind === 'vtol_cas' ? 0x3b424a : 0x454d56, 0.48, 0.34);
+    const dark = flatMat(0x23282e, 0.52, 0.35);
+    const cockpitGlass = flatMat(0x7cc8e6, 0.42, 0.25, 0x1d4e66);
+    const accent = flatMat(colorHex, 0.45, 0.22, colorHex);
+    const intakeGlow = flatMat(0x63ddff, 0.4, 0.1, 0x38b6ff);
+    const gunMat = flatMat(0x1f2328, 0.46, 0.35);
+    const flameMat = new THREE.MeshBasicMaterial({
+      color: 0xffa63d,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    // Main faceted fuselage (+Z is forward nose)
+    const body = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.55, 4.4), hull);
+    body.position.set(0, 1.55, -0.1);
+    g.add(body);
+
+    // Top spine & intake cowling
+    const spine = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.55, 3.6), dark);
+    spine.position.set(0, 2.45, -0.2);
+    g.add(spine);
+
+    // Team accent stripe along dorsal spine
+    const dorsalStripe = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.14, 2.4), accent);
+    dorsalStripe.position.set(0, 2.74, -0.3);
+    g.add(dorsalStripe);
+
+    // Angled cockpit nose
+    const nose = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.15, 2.1), hull);
+    nose.position.set(0, 1.42, 2.75);
+    nose.rotation.x = 0.22;
+    g.add(nose);
+
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.72, 1.75), cockpitGlass);
+    canopy.position.set(0, 1.92, 2.45);
+    canopy.rotation.x = 0.32;
+    g.add(canopy);
+
+    // Chin rotary cannon
+    const turretBase = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.42, 0.72), dark);
+    turretBase.position.set(0, 0.82, 3.15);
+    g.add(turretBase);
+    const barrelLen = kind === 'vtol_cas' ? 2.1 : 1.4;
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, barrelLen, 6), gunMat);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.78, 3.55 + barrelLen * 0.4);
+    g.add(barrel);
+
+    // Hinged side troop doors (swing upward during 'deploying')
+    const doorL = new THREE.Group();
+    doorL.position.set(-1.08, 2.05, 0.35);
+    const doorMeshL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.05, 1.65), hull);
+    doorMeshL.position.set(0, -0.52, 0);
+    const doorTrimL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 1.65), accent);
+    doorTrimL.position.set(0, -0.95, 0);
+    doorL.add(doorMeshL, doorTrimL);
+    g.add(doorL);
+
+    const doorR = new THREE.Group();
+    doorR.position.set(1.08, 2.05, 0.35);
+    const doorMeshR = doorMeshL.clone();
+    const doorTrimR = doorTrimL.clone();
+    doorR.add(doorMeshR, doorTrimR);
+    g.add(doorR);
+
+    // High main wings
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.32, 1.45), hull);
+    wing.position.set(0, 2.55, 0.15);
+    g.add(wing);
+
+    const wingAccent = new THREE.Mesh(new THREE.BoxGeometry(8.4, 0.35, 0.24), accent);
+    wingAccent.position.set(0, 2.56, -0.45);
+    g.add(wingAccent);
+
+    // Twin pivoting tilt-jet wingtip engine nacelles
+    const makeNacelle = (side: -1 | 1) => {
+      const nac = new THREE.Group();
+      nac.position.set(side * 4.55, 2.55, 0.15);
+
+      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.68, 2.45, 7), dark);
+      nac.add(pod);
+
+      const casing = new THREE.Mesh(new THREE.BoxGeometry(1.05, 1.85, 1.15), hull);
+      nac.add(casing);
+
+      const topRing = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.3, 7), intakeGlow);
+      topRing.position.y = 1.28;
+      nac.add(topRing);
+
+      const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.58, 0.45, 7), gunMat);
+      nozzle.position.y = -1.35;
+      nac.add(nozzle);
+
+      const winglet = new THREE.Mesh(new THREE.BoxGeometry(0.16, 1.2, 0.72), hull);
+      winglet.position.set(side * 0.68, -0.35, -0.1);
+      winglet.rotation.z = side * 0.45;
+      nac.add(winglet);
+
+      // Jet exhaust flame cone pointing downward (-Y in nacelle space)
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.45, 2.6, 6), flameMat.clone());
+      flame.rotation.x = Math.PI;
+      flame.position.y = -2.75;
+      nac.add(flame);
+
+      nac.userData.flame = flame;
+      return nac;
+    };
+
+    const nacelleL = makeNacelle(-1);
+    const nacelleR = makeNacelle(1);
+    g.add(nacelleL, nacelleR);
+
+    // Tail boom & twin H-tail stabilizers
+    const tailBoom = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.85, 2.8), hull);
+    tailBoom.position.set(0, 1.95, -3.45);
+    g.add(tailBoom);
+
+    const hStab = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.18, 0.78), dark);
+    hStab.position.set(0, 2.15, -4.55);
+    g.add(hStab);
+
+    for (const side of [-1, 1]) {
+      const vFin = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.85, 1.05), hull);
+      vFin.position.set(side * 1.75, 2.55, -4.45);
+      vFin.rotation.z = side * -0.14;
+      g.add(vFin);
+
+      const finTip = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.28, 0.95), accent);
+      finTip.position.set(side * 1.86, 3.38, -4.45);
+      g.add(finTip);
+    }
+
+    // Retractable tricycle landing gear
+    const gear = new THREE.Group();
+    const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.24, 8);
+    wheelGeo.rotateZ(Math.PI / 2);
+    const wheelMat = flatMat(0x181b20, 0.9, 0.05);
+    const gearPts: Array<[number, number]> = [
+      [0, 2.25],
+      [-1.15, -0.75],
+      [1.15, -0.75],
+    ];
+    for (const [gx, gz] of gearPts) {
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.78, 0.12), dark);
+      strut.position.set(gx, 0.55, gz);
+      const wL = new THREE.Mesh(wheelGeo, wheelMat);
+      wL.position.set(gx - 0.16, 0.22, gz);
+      const wR = new THREE.Mesh(wheelGeo, wheelMat);
+      wR.position.set(gx + 0.16, 0.22, gz);
+      gear.add(strut, wL, wR);
+    }
+    g.add(gear);
+
+    // Variant details: CAS gets twin underwing missile pods; UAV transport gets slung white cargo frame
+    if (kind === 'vtol_cas') {
+      const warheadMat = flatMat(0xff4a38, 0.45, 0.15, 0xaa1a10);
+      for (const side of [-1, 1]) {
+        const pod = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.65, 1.55), dark);
+        pod.position.set(side * 2.45, 2.02, 0.25);
+        g.add(pod);
+        const tips = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.44, 0.18), warheadMat);
+        tips.position.set(side * 2.45, 2.02, 1.05);
+        g.add(tips);
+      }
+    } else if (kind === 'vtol_uav') {
+      const cargoMat = flatMat(0xe6ecf0, 0.45, 0.2);
+      const cargo = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.68, 2.1), cargoMat);
+      cargo.position.set(0, 0.55, -0.15);
+      g.add(cargo);
+      g.userData.slungCargo = cargo;
+    }
+
+    g.userData.nacelleL = nacelleL;
+    g.userData.nacelleR = nacelleR;
+    g.userData.doorL = doorL;
+    g.userData.doorR = doorR;
+    g.userData.gear = gear;
+    return g;
+  }
+
+  private buildKamikazeDroneMesh(colorHex: number): THREE.Group {
+    // Compact dark-grey twin-ducted loitering munition drone (matches bottom-left of concept art!)
+    const g = new THREE.Group();
+    const hull = flatMat(0x3a4048, 0.46, 0.34);
+    const dark = flatMat(0x1f242a, 0.5, 0.35);
+    const eyeGlow = flatMat(0x63e8ff, 0.4, 0.1, 0x2cc5ff);
+    const warheadGlow = flatMat(0xff4d3b, 0.45, 0.15, 0xc92518);
+    const accent = flatMat(colorHex, 0.45, 0.2, colorHex);
+    const rotorMat = new THREE.MeshBasicMaterial({
+      color: 0x99d9f0,
+      transparent: true,
+      opacity: 0.45,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    const core = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.58, 1.45), hull);
+    g.add(core);
+
+    const eye = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.12, 8), eyeGlow);
+    eye.rotation.x = Math.PI / 2;
+    eye.position.set(0, 0.02, 0.74);
+    g.add(eye);
+
+    const dorsalFin = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.48, 0.62), dark);
+    dorsalFin.position.set(0, 0.48, -0.25);
+    dorsalFin.rotation.x = -0.35;
+    g.add(dorsalFin);
+
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.1, 0.55), accent);
+    stripe.position.set(0, 0.28, -0.05);
+    g.add(stripe);
+
+    const warhead = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.75, 6), warheadGlow);
+    warhead.rotation.x = Math.PI / 2;
+    warhead.position.set(0, -0.38, 0.32);
+    g.add(warhead);
+
+    const rotors: THREE.Mesh[] = [];
+    for (const side of [-1, 1]) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.12, 0.28), dark);
+      arm.position.set(side * 0.65, 0.06, -0.05);
+      g.add(arm);
+
+      const duct = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.11, 6, 12), hull);
+      duct.rotation.x = Math.PI / 2;
+      duct.position.set(side * 1.15, 0.08, -0.05);
+      g.add(duct);
+
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.48, 10), rotorMat);
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.set(side * 1.15, 0.1, -0.05);
+      g.add(disc);
+      rotors.push(disc);
+    }
+
+    g.userData.rotors = rotors;
+    return g;
   }
 
   createBarbedWireMesh(length: number, colorHex: number): THREE.Group {
@@ -347,6 +611,108 @@ export class AssetRegistry {
       }
 
       // ======================== FELSWAND ========================
+      case 'xiscars_uav': {
+        // 4-wheeled autonomous white-and-gunmetal combat buggy with autocannon + side red-tipped micro-missile pod
+        const g = new THREE.Group();
+        const armor = flatMat(0xe6ecf0, 0.44, 0.25);
+        const dark = flatMat(0x2d333a, 0.52, 0.34);
+        const rubber = flatMat(0x1b1e23, 0.92, 0.05);
+        const hub = flatMat(0x8894a0, 0.45, 0.35);
+        const headlight = flatMat(0x7beeff, 0.4, 0.1, 0x3ec8ff);
+        const warhead = flatMat(0xd93c2e, 0.46, 0.18, 0x8f1c12);
+        const accent = flatMat(teamHighlight, 0.45, 0.22, teamHighlight);
+
+        // 4 chunky off-road wheels
+        const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.34, 10);
+        wheelGeo.rotateZ(Math.PI / 2);
+        const hubGeo = new THREE.CylinderGeometry(0.18, 0.18, 0.36, 6);
+        hubGeo.rotateZ(Math.PI / 2);
+        const wheelPositions: Array<[number, number]> = [
+          [-0.78, 0.72],
+          [0.78, 0.72],
+          [-0.78, -0.72],
+          [0.78, -0.72],
+        ];
+        for (const [wx, wz] of wheelPositions) {
+          const w = new THREE.Mesh(wheelGeo, rubber);
+          w.position.set(wx, 0.42, wz);
+          const h = new THREE.Mesh(hubGeo, hub);
+          h.position.set(wx, 0.42, wz);
+          g.add(w, h);
+        }
+
+        // Dark lower chassis & axles
+        const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.36, 1.85), dark);
+        chassis.position.set(0, 0.54, 0);
+        g.add(chassis);
+
+        // Sloped white armored hull & hood (+Z forward)
+        const hull = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.46, 1.65), armor);
+        hull.position.set(0, 0.86, -0.06);
+        g.add(hull);
+
+        const hood = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.34, 0.78), armor);
+        hood.position.set(0, 0.78, 0.78);
+        hood.rotation.x = 0.28;
+        g.add(hood);
+
+        // Front bumper & twin cyan headlights
+        const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.22, 0.22), dark);
+        bumper.position.set(0, 0.56, 1.12);
+        g.add(bumper);
+
+        for (const side of [-1, 1]) {
+          const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.12), headlight);
+          lamp.position.set(side * 0.48, 0.88, 0.94);
+          g.add(lamp);
+        }
+
+        // Team accent stripe along flanks
+        const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.1, 1.15), accent);
+        stripe.position.set(0, 0.86, -0.08);
+        g.add(stripe);
+
+        // Central turret with twin white cheek guards + central autocannon
+        const turretBase = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.52, 0.24, 8), dark);
+        turretBase.position.set(0, 1.18, -0.1);
+        g.add(turretBase);
+
+        for (const side of [-1, 1]) {
+          const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.62, 0.72), armor);
+          cheek.position.set(side * 0.34, 1.56, -0.08);
+          g.add(cheek);
+        }
+
+        const gunBreech = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.34, 0.65), dark);
+        gunBreech.position.set(0, 1.56, 0.0);
+        g.add(gunBreech);
+
+        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 1.45, 6), dark);
+        barrel.rotation.x = Math.PI / 2;
+        barrel.position.set(0, 1.56, 0.88);
+        g.add(barrel);
+
+        // Right-side micro-missile pod with red warhead tips
+        const pod = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.52, 0.66), armor);
+        pod.position.set(-0.68, 1.62, -0.14);
+        g.add(pod);
+        for (const my of [-0.12, 0.12]) {
+          for (const mx of [-0.1, 0.1]) {
+            const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.1, 6), warhead);
+            tip.rotation.x = Math.PI / 2;
+            tip.position.set(-0.68 + mx, 1.62 + my, 0.22);
+            g.add(tip);
+          }
+        }
+
+        // Rear radio whip antenna
+        const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.03, 1.15, 5), dark);
+        antenna.position.set(-0.42, 1.65, -0.78);
+        g.add(antenna);
+
+        return g;
+      }
+
       case 'felswand_sapper': {
         const g = new THREE.Group();
         const fur = flatMat(0x3a2e28, 0.92, 0.05);

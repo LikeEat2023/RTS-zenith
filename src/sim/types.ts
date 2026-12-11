@@ -610,7 +610,7 @@ export type GameCommand =
   | { type: 'vtol_uav_drop'; team: TeamId; targetPos: Vec2 }
   | { type: 'vtol_extract'; team: TeamId; squadIds: number[] }
   | { type: 'launch_kamikaze'; team: TeamId; targetPos: Vec2; targetSquadId?: number }
-  | { type: 'call_cas'; team: TeamId; targetPos: Vec2 }
+  | { type: 'call_cas'; team: TeamId; targetPos: Vec2; facing?: number }
   | {
     type: 'use_ability';
     team: TeamId;

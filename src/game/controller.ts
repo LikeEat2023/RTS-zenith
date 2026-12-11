@@ -255,14 +255,35 @@ export class RTSController {
       };
     }
 
+    if (this.targetMode.kind === 'cas') {
+      const center = this.placingOrigin ?? this.mouseWorld;
+      const dragDist = this.placingOrigin ? dist(this.placingOrigin, this.mouseWorld) : 0;
+      const facing =
+        this.placingOrigin && dragDist > 1.8
+          ? angleBetween(this.placingOrigin, this.mouseWorld)
+          : (this.placementFacing ?? this.getDefaultCasFacing(center));
+      return {
+        origin: center,
+        target: center,
+        range: 0,
+        aoeRadius: 0,
+        valid: true,
+        isTunnelOrDrill: false,
+        isPhosphorus: false,
+        casRect: {
+          length: AIR_CONFIG.cas.strafeStartDist + AIR_CONFIG.cas.strafeEndDist,
+          width: 14,
+          facing,
+        },
+      };
+    }
+
     const airRadius =
-      this.targetMode.kind === 'cas'
-        ? AIR_CONFIG.cas.missileRadius * 2.2
-        : this.targetMode.kind === 'kamikaze'
-          ? AIR_CONFIG.kamikaze.blastRadius
-          : this.targetMode.kind === 'vtol_drop' || this.targetMode.kind === 'uav_drop'
-            ? 6
-            : 0;
+      this.targetMode.kind === 'kamikaze'
+        ? AIR_CONFIG.kamikaze.blastRadius
+        : this.targetMode.kind === 'vtol_drop' || this.targetMode.kind === 'uav_drop'
+          ? 6
+          : 0;
     if (airRadius > 0) {
       return {
         origin: this.mouseWorld,
@@ -317,11 +338,31 @@ export class RTSController {
     return angleBetween(pos, this.sim.getNearestEnemyPos(this.me(), pos));
   }
 
+  private getDefaultCasFacing(targetPos: Vec2): number {
+    if (!this.sim) return 0;
+    const hq = this.sim.getHQ(this.me());
+    if (!hq || dist(hq.pos, targetPos) < 8) {
+      const fwd = this.sim.getForwardDirFromHq(this.me());
+      return Math.atan2(fwd.x, fwd.z);
+    }
+    return Math.atan2(targetPos.x - hq.pos.x, targetPos.z - hq.pos.z);
+  }
+
   private rotatePlacementBy(deltaRad: number): void {
     if (!this.sim) return;
-    if (this.targetMode.kind !== 'build_structure' && this.targetMode.kind !== 'build_wire') return;
+    if (
+      this.targetMode.kind !== 'build_structure' &&
+      this.targetMode.kind !== 'build_wire' &&
+      this.targetMode.kind !== 'cas'
+    ) {
+      return;
+    }
     const refPos = this.placingOrigin ?? this.mouseWorld ?? this.sim.getMapCenter();
-    const base = this.placementFacing ?? this.getDefaultPlacementFacing(refPos);
+    const base =
+      this.placementFacing ??
+      (this.targetMode.kind === 'cas'
+        ? this.getDefaultCasFacing(refPos)
+        : this.getDefaultPlacementFacing(refPos));
     if (this.targetMode.kind === 'build_wire') {
       this.placementFacing = base - deltaRad;
     } else {
@@ -610,9 +651,11 @@ export class RTSController {
       return;
     }
     this.targetMode = { kind: 'cas' };
+    this.placingOrigin = null;
+    this.placementFacing = null;
     this.audio.playClick(720);
     this.callbacks.onStatusMessage(
-      'CAS: clic izq. en el punto de ataque. El VTOL entra desde tu base, ametralla y se retira (vulnerable al fuego terrestre).',
+      'CAS: clic izq. para lanzar la pasada (Q/E, R, Shift+Rueda o clic izq. + arrastrar para orientar el rectángulo).',
       'danger'
     );
   }
@@ -867,7 +910,9 @@ export class RTSController {
     }
 
     if (
-      (this.targetMode.kind === 'build_structure' || this.targetMode.kind === 'build_wire') &&
+      (this.targetMode.kind === 'build_structure' ||
+        this.targetMode.kind === 'build_wire' ||
+        this.targetMode.kind === 'cas') &&
       !this.placingOrigin
     ) {
       if (this.keys.has('KeyQ')) this.rotatePlacementBy(2.0 * dt);
@@ -931,7 +976,11 @@ export class RTSController {
             return;
           }
 
-          if (this.targetMode.kind === 'build_structure' || this.targetMode.kind === 'build_wire') {
+          if (
+        this.targetMode.kind === 'build_structure' ||
+        this.targetMode.kind === 'build_wire' ||
+        this.targetMode.kind === 'cas'
+      ) {
             // Hold & drag to aim 360° smoothly, or quick click to place with pre-rotated Q/E/R/Wheel angle!
             this.placingOrigin = { ...worldPos };
             return;
@@ -1010,18 +1059,6 @@ export class RTSController {
             }
             return;
           }
-
-          if (this.targetMode.kind === 'cas') {
-            const res = this.dispatchCmd({ type: 'call_cas', team: me, targetPos: worldPos });
-            if (!res.ok) {
-              this.callbacks.onStatusMessage(res.reason ?? 'No se pudo llamar al CAS.', 'warning');
-            } else {
-              this.audio.playOrder();
-              this.renderer.vfx.spawnOrderMarker(worldPos, 0xff4550);
-              this.targetMode = { kind: 'none' };
-            }
-            return;
-          }
         }
 
         this.isDraggingBox = true;
@@ -1082,7 +1119,9 @@ export class RTSController {
         e.button === 0 &&
         this.placingOrigin &&
         this.sim &&
-        (this.targetMode.kind === 'build_structure' || this.targetMode.kind === 'build_wire')
+        (this.targetMode.kind === 'build_structure' ||
+          this.targetMode.kind === 'build_wire' ||
+          this.targetMode.kind === 'cas')
       ) {
         const me = this.me();
         const origin = this.placingOrigin;
@@ -1110,7 +1149,7 @@ export class RTSController {
             this.targetMode = { kind: 'none' };
             this.placementFacing = null;
           }
-        } else {
+        } else if (this.targetMode.kind === 'build_wire') {
           const builder = this.sim.getSquad(this.targetMode.squadId);
           const defaultAngle = builder
             ? Math.atan2(origin.z - builder.pos.z, origin.x - builder.pos.x) + Math.PI / 2
@@ -1133,6 +1172,19 @@ export class RTSController {
             this.targetMode = { kind: 'none' };
             this.placementFacing = null;
           }
+        } else if (this.targetMode.kind === 'cas') {
+          const facing = dragged
+            ? angleBetween(origin, releasePos!)
+            : (this.placementFacing ?? this.getDefaultCasFacing(origin));
+          const res = this.dispatchCmd({ type: 'call_cas', team: me, targetPos: origin, facing });
+          if (!res.ok) {
+            this.callbacks.onStatusMessage(res.reason ?? 'No se pudo llamar al CAS.', 'warning');
+          } else {
+            this.audio.playOrder();
+            this.renderer.vfx.spawnOrderMarker(origin, 0xff4550);
+            this.targetMode = { kind: 'none' };
+            this.placementFacing = null;
+          }
         }
         return;
       }
@@ -1148,7 +1200,9 @@ export class RTSController {
       (e) => {
         e.preventDefault();
         if (
-          (this.targetMode.kind === 'build_structure' || this.targetMode.kind === 'build_wire') &&
+          (this.targetMode.kind === 'build_structure' ||
+            this.targetMode.kind === 'build_wire' ||
+            this.targetMode.kind === 'cas') &&
           (e.shiftKey || e.altKey)
         ) {
           this.rotatePlacementBy(-Math.sign(e.deltaY) * (Math.PI / 18));
@@ -1176,7 +1230,11 @@ export class RTSController {
         return;
       }
 
-      if (this.targetMode.kind === 'build_structure' || this.targetMode.kind === 'build_wire') {
+      if (
+        this.targetMode.kind === 'build_structure' ||
+        this.targetMode.kind === 'build_wire' ||
+        this.targetMode.kind === 'cas'
+      ) {
         if (e.code === 'KeyQ') {
           if (!e.repeat) this.rotatePlacementBy(Math.PI / 36);
           return;

@@ -501,9 +501,14 @@ export function dispatchAirCommand(sim: GameSimulation, cmd: AirCommand): Abilit
       if (res.nacar < cas.costNacar) return FAIL(`Necesitás ${cas.costNacar} Nácar Negro para el CAS.`);
 
       const target = clampToMap(cmd.targetPos, 4, sim.map);
-      // La pasada entra desde la base hacia el objetivo y sigue de largo
-      let dir = normalize(target.x - hq.pos.x, target.z - hq.pos.z);
-      if (dist(target, hq.pos) < 8) dir = sim.getForwardDirFromHq(cmd.team);
+      // La pasada usa la orientación elegida (o entra desde la base hacia el objetivo por defecto)
+      let dir: Vec2;
+      if (cmd.facing !== undefined && Number.isFinite(cmd.facing)) {
+        dir = { x: Math.sin(cmd.facing), z: Math.cos(cmd.facing) };
+      } else {
+        dir = normalize(target.x - hq.pos.x, target.z - hq.pos.z);
+        if (dist(target, hq.pos) < 8) dir = sim.getForwardDirFromHq(cmd.team);
+      }
       const origin = { x: target.x - dir.x * cas.approachDist, z: target.z - dir.z * cas.approachDist };
       const exit = { x: target.x + dir.x * cas.exitDist, z: target.z + dir.z * cas.exitDist };
 
@@ -724,10 +729,11 @@ function updateCas(sim: GameSimulation, air: AirUnitState, dt: number): void {
         if (air.timer <= 0) {
           air.timer = cas.missileInterval;
           const idx = cas.missiles - air.missilesLeft;
-          const lateral = (idx - (cas.missiles - 1) / 2) * cas.missileSpacing;
+          const alongOff = (idx - (cas.missiles - 1) / 2) * (cas.missileSpacing * 2.1);
+          const lateral = (idx % 2 === 0 ? -1 : 1) * 2.6;
           const aim: Vec2 = {
-            x: air.target.x - air.dir.z * lateral,
-            z: air.target.z + air.dir.x * lateral,
+            x: air.target.x + air.dir.x * alongOff - air.dir.z * lateral,
+            z: air.target.z + air.dir.z * alongOff + air.dir.x * lateral,
           };
           sim.spawnProjectile({
             team: air.team,

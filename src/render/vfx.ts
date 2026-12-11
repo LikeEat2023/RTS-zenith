@@ -144,6 +144,20 @@ export class VFXManager {
         this.spawnExpandingRing(ev.pos, 3.2, 0xfff0a3, 0.6);
         break;
       }
+      case 'vtol_deploy': {
+        if (!isVisibleToPlayer && !isAlliedToLocal(ev.team)) return;
+        this.spawnExpandingRing(ev.pos, Math.max(5.5, ev.radius), 0xc8c0a8, 0.85);
+        this.spawnDebrisBurst(ev.pos, 0x7d7261, 10);
+        break;
+      }
+      case 'air_destroyed': {
+        if (!isVisibleToPlayer && !isAlliedToLocal(ev.team)) return;
+        const r = ev.kind === 'kamikaze' ? 2.6 : 7.5;
+        this.spawnExpandingRing(ev.pos, r, 0xff6b2b, 0.85);
+        this.spawnExpandingRing(ev.pos, r * 0.6, 0xfff0b3, 0.55);
+        this.spawnDebrisBurst(ev.pos, 0x353b42, ev.kind === 'kamikaze' ? 6 : 16);
+        break;
+      }
       case 'squad_wiped': {
         if (!isVisibleToPlayer) return;
         this.spawnDebrisBurst(ev.pos, getColorHex(ev.team), 8);
