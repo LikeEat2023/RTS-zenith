@@ -2584,3 +2584,155 @@ body,
   background: rgba(255, 90, 82, 0.25);
   border-color: rgba(255, 90, 82, 0.75);
 }
+
+/* ==================== ARMY COHESION & DOWNED RESCUE UI ==================== */
+.cohesion-toggle-row {
+  margin-top: 10px;
+}
+
+.cohesion-toggle-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 10px 13px;
+  border-radius: 9px;
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-main);
+  cursor: pointer;
+}
+
+.cohesion-toggle-btn.active {
+  border-color: rgba(247, 185, 62, 0.72);
+  background: rgba(247, 185, 62, 0.12);
+}
+
+.cohesion-toggle-btn:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.cohesion-toggle-btn .ct-pill {
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.7px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #94a3b8;
+  flex-shrink: 0;
+}
+
+.cohesion-toggle-btn.active .ct-pill {
+  background: rgba(247, 185, 62, 0.28);
+  color: #ffe299;
+}
+
+.cohesion-toggle-btn strong {
+  display: block;
+  font-size: 12.5px;
+}
+
+.cohesion-toggle-btn span {
+  display: block;
+  font-size: 10.8px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.top-center-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.cohesion-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.coh-bar-card {
+  min-width: 128px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(11, 15, 22, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.coh-bar-card.critical {
+  border-color: rgba(255, 90, 82, 0.85);
+  box-shadow: 0 0 12px rgba(255, 70, 70, 0.4);
+}
+
+.coh-bar-card.collapsed {
+  opacity: 0.45;
+}
+
+.coh-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10.5px;
+  font-weight: 800;
+  margin-bottom: 3px;
+  gap: 6px;
+}
+
+.coh-bar-track {
+  position: relative;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.coh-bar-thresh {
+  position: absolute;
+  left: 30%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: rgba(255, 255, 255, 0.65);
+  z-index: 2;
+}
+
+.coh-bar-fill {
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.cohesion-banner {
+  padding: 6px 14px;
+  border-radius: 8px;
+  background: rgba(20, 26, 36, 0.94);
+  border: 1.5px solid rgba(247, 185, 62, 0.8);
+  color: #ffe6a3;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.cohesion-banner.mine {
+  background: rgba(68, 16, 22, 0.95);
+  border-color: #ff5a52;
+  color: #ffd0cc;
+}
+
+.downed-badge {
+  font-size: 10.5px;
+  font-weight: 900;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(12, 16, 23, 0.92);
+  border: 1.5px solid #ffd24c;
+  color: #fff4d1;
+  white-space: nowrap;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+}

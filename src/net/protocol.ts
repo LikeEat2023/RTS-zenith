@@ -50,6 +50,7 @@ export interface OnlineLobbyState {
   roomCode: string;
   mapId: MapId;
   gameMode: GameMode;
+  cohesionEnabled: boolean;
   slots: PlayerSlotConfig[];
   connectedHumanSlots: TeamId[];
   chatMessages: LobbyChatMessage[];

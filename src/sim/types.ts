@@ -192,6 +192,12 @@ export interface UnitDefinition {
   lossPenalty?: { req: number; alloy: number; nacar: number }; // resources lost when destroyed
   thermalFocus?: boolean;        // Lasgun: damage scales with # of squads focusing the same target
   canRequestExtraction?: boolean;// Guardia Humana: puede solicitar extracción rápida por VTOL
+  // --- Army Cohesion & Rescue traits ---
+  cohesionCost?: number;         // Army cohesion % lost when squad/vehicle is wiped
+  abandonedCohesionCost?: number;// Felswand: cohesion % lost if left to bleed out without any rescue attempt
+  canBeDowned?: boolean;         // true for infantry eligible for 50% downed/agonizing state
+  hasStasisShield?: boolean;     // true for Xiscars Guardia Humana emergency stasis dome
+  canGainVeterancy?: boolean;    // false for mindless Xiscars Activos
 }
 
 export interface BuildingDefinition {
@@ -271,7 +277,10 @@ export type SquadOrderType =
   | 'build_structure'
   | 'build_wire'
   | 'cut_wire'
-  | 'embark';
+  | 'embark'
+  | 'rescue_downed'
+  | 'execute_downed'
+  | 'finish_downed';
 
 export interface SquadOrder {
   type: SquadOrderType;
@@ -282,6 +291,7 @@ export interface SquadOrder {
   targetHqTeam?: TeamId;
   targetTunnelId?: number;
   targetWireId?: number;
+  targetDownedId?: number;
   tunnelEnd?: 'entry' | 'exit';
   buildKind?: BuildingKind;
 }
@@ -346,6 +356,27 @@ export interface SquadState {
   reinforceTimer: number;
   reinforceDuration: number;
   heatSources?: Record<number, number>; // attackerSquadId -> last lasgun hit time (thermal focus)
+  carryingDownedId?: number | null;     // ID of friendly DownedUnitState being dragged/carried
+  lastFatalHeavyBlast?: boolean;        // true if final lethal blow was heavy explosive/artillery
+}
+
+export interface DownedUnitState {
+  id: number;
+  defId: string;
+  faction: FactionId;
+  team: TeamId;
+  pos: Vec2;
+  bleedTimer: number;       // 45s countdown (paused while carried or medevac'd)
+  maxBleedTimer: number;
+  hp: number;               // health if enemy tries to finish off
+  maxHp: number;
+  stasisShieldHp: number;   // 140 for Xiscars Guardia Humana stasis dome, 0 otherwise
+  stasisShieldMaxHp: number;
+  vetLevel: 0 | 1 | 2 | 3;
+  xp: number;
+  carrierSquadId: number | null;
+  vtolExtractingAirId: number | null;
+  everPickedUp: boolean;    // Felswand brotherhood check (-15% if false when dying)
 }
 
 export interface ProductionItem {
@@ -453,6 +484,7 @@ export interface ProjectileState {
   targetBuildingId?: number;
   targetTunnelId?: number;
   targetAirId?: number;
+  targetDownedId?: number;
   speed: number;
   damage: number;
   armorPenetration: number;
@@ -489,6 +521,7 @@ export interface TeamResources {
   popUsed: number;
   popMax: number;
   victoryPoints: number;
+  cohesion: number;         // Army Cohesion / Global Morale (0..100)
   phosphorusCooldown: number;
   // Xiscars: apoyo aéreo
   vtolCooldown: number;     // despliegue / extracción de tropas por VTOL
@@ -556,10 +589,12 @@ export interface AirUnitState {
   strafeTimer: number;
   missilesLeft: number;
   salvoDone: boolean;
-  /** 'drop' = base -> punto (despliegue). 'extract' = campo -> base (extracción). */
-  mission?: 'drop' | 'extract';
+  /** 'drop' = base -> punto (despliegue). 'extract' = campo -> base (extracción). 'medevac' = rescate médico. */
+  mission?: 'drop' | 'extract' | 'medevac';
   /** Escuadras que solicitaron extracción y a las que este VTOL va a recoger. */
   pickupSquadIds?: number[];
+  /** Herido crítico en estasis que este VTOL médico va a rescatar. */
+  medevacDownedId?: number;
   /** true cuando ya se avisó a los enemigos que lo ven (evita spam de alertas). */
   announced?: boolean;
 }
@@ -569,6 +604,7 @@ export interface GameConfig {
   gameMode: GameMode;
   difficulty: Difficulty;
   startingVp?: number;
+  cohesionEnabled?: boolean;
   seed?: number;
   mapId?: MapId;
   players?: PlayerSlotConfig[];
@@ -610,8 +646,12 @@ export type GameCommand =
   | { type: 'vtol_drop'; team: TeamId; squadIds: number[]; targetPos: Vec2 }
   | { type: 'vtol_uav_drop'; team: TeamId; targetPos: Vec2 }
   | { type: 'vtol_extract'; team: TeamId; squadIds: number[] }
+  | { type: 'vtol_medevac'; team: TeamId; downedId: number }
   | { type: 'launch_kamikaze'; team: TeamId; targetPos: Vec2; targetSquadId?: number }
   | { type: 'call_cas'; team: TeamId; targetPos: Vec2; facing?: number }
+  | { type: 'rescue_downed'; team: TeamId; squadId: number; downedId: number }
+  | { type: 'execute_downed'; team: TeamId; squadId: number; downedId: number }
+  | { type: 'finish_downed'; team: TeamId; squadIds: number[]; downedId: number }
   | {
     type: 'use_ability';
     team: TeamId;
@@ -646,6 +686,9 @@ export type SimEvent =
   | { type: 'squad_wiped'; pos: Vec2; team: TeamId; defId: string }
   | { type: 'air_destroyed'; pos: Vec2; team: TeamId; kind: AirUnitKind }
   | { type: 'vtol_deploy'; pos: Vec2; radius: number; team: TeamId; kind: AirUnitKind }
+  | { type: 'cohesion_loss'; team: TeamId; delta: number; remaining: number; unitName: string; reason: string; pos: Vec2 }
+  | { type: 'unit_downed'; downedId: number; team: TeamId; faction: FactionId; pos: Vec2; hasStasis: boolean }
+  | { type: 'unit_rescued'; team: TeamId; unitName: string; pos: Vec2 }
   | { type: 'alert'; team: TeamId; pos: Vec2; message: string; severity: 'info' | 'warning' | 'danger' };
 
 export function distSq(a: Vec2, b: Vec2): number {

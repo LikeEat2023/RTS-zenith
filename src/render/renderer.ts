@@ -63,6 +63,13 @@ interface RenderedAirUnit {
   curDoorOpen: number;
 }
 
+interface RenderedDownedUnit {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  stasisDome: THREE.Mesh | null;
+  badge: HTMLDivElement;
+}
+
 export interface AbilityPreviewState {
   origin: Vec2;
   target: Vec2;
@@ -123,6 +130,7 @@ export class GameRenderer {
   private spVisuals = new Map<string, RenderedStrategicPoint>();
   private squadVisuals = new Map<number, RenderedSquad>();
   private airVisuals = new Map<number, RenderedAirUnit>();
+  private downedVisuals = new Map<number, RenderedDownedUnit>();
   private tunnelVisuals = new Map<number, RenderedTunnel>();
 
   // Ability targeting preview meshes
@@ -929,6 +937,13 @@ export class GameRenderer {
     }
     this.airVisuals.clear();
 
+    // Clear old downed units
+    for (const [, dv] of this.downedVisuals) {
+      this.scene.remove(dv.group);
+      dv.badge.remove();
+    }
+    this.downedVisuals.clear();
+
     // Clear old tunnels
     for (const [, tv] of this.tunnelVisuals) {
       this.scene.remove(tv.entry, tv.exit, tv.linkLine);
@@ -1022,6 +1037,7 @@ export class GameRenderer {
     this.syncTunnels(sim, me);
     this.syncSquads(sim, dt, selectedSquadIds, squadGroupMap, me);
     this.syncAirUnits(sim, dt, me);
+    this.syncDownedUnits(sim, dt, me);
     this.syncAbilityPreview(abilityPreview);
     this.syncPlacementPreview(placementPreview);
     this.syncCoverPreview(coverPreview);
@@ -2038,6 +2054,134 @@ export class GameRenderer {
         this.scene.remove(vis.group);
         this.scene.remove(vis.shadow);
         this.airVisuals.delete(id);
+      }
+    }
+  }
+
+  private syncDownedUnits(sim: GameSimulation, dt: number, me: number): void {
+    const activeIds = new Set<number>();
+
+    for (const d of sim.downedUnits) {
+      activeIds.add(d.id);
+      let vis = this.downedVisuals.get(d.id);
+      if (!vis) {
+        const def = getUnitDef(d.defId);
+        const colHex = sim.getPlayerColorHex(d.team);
+        const group = new THREE.Group();
+
+        // Fallen soldier lying on the ground
+        const body = this.assets.createUnitMesh(def.modelId, colHex);
+        body.rotation.x = Math.PI / 2;
+        body.position.y = 0.28;
+        group.add(body);
+
+        // Pulsing bleed-out / rescue ring
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(1.15, 1.5, 24),
+          new THREE.MeshBasicMaterial({
+            color: d.stasisShieldMaxHp > 0 ? 0x8beeff : 0xffb84d,
+            transparent: true,
+            opacity: 0.82,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.14;
+        group.add(ring);
+
+        // Xiscars Guardia Humana emergency white-cyan stasis shield dome!
+        let stasisDome: THREE.Mesh | null = null;
+        if (d.stasisShieldMaxHp > 0) {
+          stasisDome = new THREE.Mesh(
+            new THREE.SphereGeometry(2.05, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+            new THREE.MeshBasicMaterial({
+              color: 0xd9f7ff,
+              transparent: true,
+              opacity: 0.34,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+            })
+          );
+          stasisDome.position.y = 0.08;
+          group.add(stasisDome);
+        }
+
+        const badge = document.createElement('div');
+        badge.className = 'world-badge downed-badge';
+        this.overlayRoot.appendChild(badge);
+
+        this.scene.add(group);
+        vis = { group, ring, stasisDome, badge };
+        this.downedVisuals.set(d.id, vis);
+      }
+
+      const carrier = d.carrierSquadId !== null ? sim.getSquad(d.carrierSquadId) : undefined;
+      const inTunnel = Boolean(carrier?.underground);
+      const inVtolOutbound =
+        d.vtolExtractingAirId !== null && sim.getAir(d.vtolExtractingAirId)?.phase === 'outbound';
+      const isMine = d.team === me;
+      const isAllied = sim.isAllied(me as 0 | 1 | 2 | 3, d.team);
+      const visible =
+        !inTunnel &&
+        !inVtolOutbound &&
+        (isAllied || sim.fog.isPosVisible(me as 0 | 1 | 2 | 3, d.pos));
+
+      vis.group.visible = visible;
+      if (!visible) {
+        vis.badge.style.display = 'none';
+        continue;
+      }
+
+      const gy = getTerrainHeight(d.pos.x, d.pos.z, this.currentMap);
+      vis.group.position.set(d.pos.x, gy, d.pos.z);
+      vis.ring.rotation.z += dt * 1.8;
+      const ringMat = vis.ring.material as THREE.MeshBasicMaterial;
+      ringMat.color.setHex(
+        d.carrierSquadId !== null || d.vtolExtractingAirId !== null
+          ? 0x42e388
+          : d.stasisShieldHp > 0
+            ? 0x8beeff
+            : 0xffb84d
+      );
+
+      if (vis.stasisDome) {
+        vis.stasisDome.visible = d.stasisShieldHp > 0 && d.carrierSquadId === null;
+        const ratio = clamp(d.stasisShieldHp / Math.max(1, d.stasisShieldMaxHp), 0, 1);
+        (vis.stasisDome.material as THREE.MeshBasicMaterial).opacity = 0.16 + ratio * 0.28;
+      }
+
+      const proj = this.worldToScreen({ x: d.pos.x, z: d.pos.z }, 2.6);
+      if (!proj.visible) {
+        vis.badge.style.display = 'none';
+      } else {
+        vis.badge.style.display = 'block';
+        vis.badge.style.left = `${proj.x}px`;
+        vis.badge.style.top = `${proj.y}px`;
+        const secs = Math.ceil(d.bleedTimer);
+        const pausedCarry = d.carrierSquadId !== null || d.vtolExtractingAirId !== null;
+        let label = '';
+        if (pausedCarry) {
+          label = d.vtolExtractingAirId !== null ? '✈ MEDEVAC' : '✚ CARGANDO';
+        } else if (isMine) {
+          if (d.faction === 'vesp') label = `☠ TIRO DE GRACIA · ${secs}s`;
+          else if (d.stasisShieldHp > 0) label = `🛡 ESTASIS [C] · ${secs}s`;
+          else label = `✚ RESCATAR · ${secs}s`;
+        } else if (isAllied) {
+          label = `✚ HERIDO · ${secs}s`;
+        } else {
+          label = d.stasisShieldHp > 0 ? `🛡 ESTASIS · ${secs}s` : `✕ REMATAR · ${secs}s`;
+        }
+        vis.badge.textContent = label;
+        vis.badge.style.borderColor = pausedCarry ? '#42e388' : isAllied ? '#ffd24c' : '#ff5a52';
+      }
+    }
+
+    for (const [id, vis] of this.downedVisuals) {
+      if (!activeIds.has(id)) {
+        this.scene.remove(vis.group);
+        vis.badge.remove();
+        this.downedVisuals.delete(id);
       }
     }
   }

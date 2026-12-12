@@ -28,7 +28,7 @@ import {
 
 export type AirCommand = Extract<
   GameCommand,
-  { type: 'vtol_drop' | 'vtol_uav_drop' | 'vtol_extract' | 'launch_kamikaze' | 'call_cas' }
+  { type: 'vtol_drop' | 'vtol_uav_drop' | 'vtol_extract' | 'vtol_medevac' | 'launch_kamikaze' | 'call_cas' }
 >;
 
 const FAIL = (reason: string): AbilityResult => ({ ok: false, reason });
@@ -74,10 +74,11 @@ function spawnAir(
     target: Vec2;
     exit: Vec2;
     speed?: number;
-    mission?: 'drop' | 'extract';
+    mission?: 'drop' | 'extract' | 'medevac';
     cargo?: number[];
     targetSquadId?: number;
     pickupSquadIds?: number[];
+    medevacDownedId?: number;
   }
 ): AirUnitState {
   const cfg = AIR_CONFIG.units[p.kind];
@@ -105,6 +106,7 @@ function spawnAir(
     salvoDone: false,
     mission: p.mission,
     pickupSquadIds: p.pickupSquadIds,
+    medevacDownedId: p.medevacDownedId,
     announced: false,
   };
   sim.airUnits.push(air);
@@ -192,6 +194,18 @@ export function destroyAir(
     }
   }
   air.cargoSquadIds = [];
+
+  // Si era un VTOL médico (medevac): si ya había levantado al herido (outbound), muere con la nave; si no, vuelve a quedar en el suelo.
+  if (air.mission === 'medevac' && air.medevacDownedId !== undefined) {
+    const downed = sim.getDowned(air.medevacDownedId);
+    if (downed) {
+      downed.vtolExtractingAirId = null;
+      if (air.phase === 'outbound') {
+        lostSquads++;
+        sim.killDownedUnit(downed, 'VTOL médico derribado');
+      }
+    }
+  }
 
   if (attackerSquadId !== undefined) {
     sim.awardSquadXp(attackerSquadId, air.kind === 'kamikaze' ? 12 : 55);
@@ -399,6 +413,52 @@ export function dispatchAirCommand(sim: GameSimulation, cmd: AirCommand): Abilit
       return { ok: true };
     }
 
+    // ============================================================ EXTRACCIÓN MÉDICA DE HERIDO EN ESTASIS
+    case 'vtol_medevac': {
+      if (res.vtolCooldown > 0) return FAIL(`Flota VTOL en recarga (${Math.ceil(res.vtolCooldown)}s).`);
+      if (countAir(sim, cmd.team, ['vtol_transport', 'vtol_uav']) >= AIR_CONFIG.maxActiveTransports) {
+        return FAIL('Todos los VTOL de transporte están en vuelo.');
+      }
+      const ex = AIR_CONFIG.extract;
+      if (res.req < ex.costReq || res.alloy < ex.costAlloy) {
+        return FAIL(`Extracción médica: ${ex.costReq}R ${ex.costAlloy}A.`);
+      }
+      const downed = sim.getDowned(cmd.downedId);
+      if (!downed || downed.team !== cmd.team || downed.faction !== 'xiscars') {
+        return FAIL('Herido Xiscar no encontrado.');
+      }
+      if (downed.carrierSquadId !== null || downed.vtolExtractingAirId !== null) {
+        return FAIL('Ese herido ya está siendo rescatado.');
+      }
+
+      const lz = sim.nav.findNearestWalkablePos(downed.pos, 'infantry');
+      res.req -= ex.costReq;
+      res.alloy -= ex.costAlloy;
+      res.vtolCooldown = AIR_CONFIG.drop.cooldown;
+
+      const air = spawnAir(sim, {
+        team: cmd.team,
+        kind: 'vtol_transport',
+        origin: hq.pos,
+        target: lz,
+        exit: hq.rallyPoint,
+        speed: ex.speed,
+        mission: 'medevac',
+        medevacDownedId: downed.id,
+      });
+      downed.vtolExtractingAirId = air.id;
+      downed.everPickedUp = true;
+
+      sim.emitEvent({
+        type: 'alert',
+        team: cmd.team,
+        pos: { ...lz },
+        message: 'VTOL de extracción médica en camino al herido en estasis.',
+        severity: 'info',
+      });
+      return { ok: true };
+    }
+
     // ============================================================ UAVs AEROTRANSPORTADOS
     case 'vtol_uav_drop': {
       if (!sim.getBuildingByKind(cmd.team, 'tier2', true)) {
@@ -568,15 +628,17 @@ function announceToEnemies(sim: GameSimulation, air: AirUnitState, message: stri
 
 function updateTransport(sim: GameSimulation, air: AirUnitState, dt: number): void {
   const isExtract = air.mission === 'extract';
+  const isMedevac = air.mission === 'medevac';
   switch (air.phase) {
     case 'inbound': {
       if (flyToward(air, air.target, dt)) {
         air.phase = 'deploying';
-        air.timer = isExtract
-          ? AIR_CONFIG.extract.hoverTime
-          : air.kind === 'vtol_uav'
-            ? AIR_CONFIG.uav.hoverTime
-            : AIR_CONFIG.drop.hoverTime;
+        air.timer =
+          isExtract || isMedevac
+            ? AIR_CONFIG.extract.hoverTime
+            : air.kind === 'vtol_uav'
+              ? AIR_CONFIG.uav.hoverTime
+              : AIR_CONFIG.drop.hoverTime;
       }
       break;
     }
@@ -586,11 +648,27 @@ function updateTransport(sim: GameSimulation, air: AirUnitState, dt: number): vo
       announceToEnemies(
         sim,
         air,
-        isExtract ? '¡VTOL Xiscar recogiendo tropas! Está expuesto: ¡derribalo!' : '¡VTOL Xiscar desplegando tropas! Está expuesto: ¡derribalo!'
+        isMedevac
+          ? '¡VTOL médico Xiscar rescatando un herido en estasis! ¡Derribalo!'
+          : isExtract
+            ? '¡VTOL Xiscar recogiendo tropas! Está expuesto: ¡derribalo!'
+            : '¡VTOL Xiscar desplegando tropas! Está expuesto: ¡derribalo!'
       );
       if (air.timer > 0) break;
 
-      if (isExtract) {
+      if (isMedevac) {
+        const downed = air.medevacDownedId !== undefined ? sim.getDowned(air.medevacDownedId) : undefined;
+        if (downed) {
+          downed.vtolExtractingAirId = air.id;
+          sim.emitEvent({
+            type: 'alert',
+            team: air.team,
+            pos: { ...air.pos },
+            message: 'Herido en estasis asegurado: VTOL médico regresando a la base.',
+            severity: 'info',
+          });
+        }
+      } else if (isExtract) {
         let loaded = 0;
         for (const id of air.pickupSquadIds ?? []) {
           const sq = sim.getSquad(id);
@@ -613,7 +691,7 @@ function updateTransport(sim: GameSimulation, air: AirUnitState, dt: number): vo
           type: 'alert',
           team: air.team,
           pos: { ...air.target },
-          message: air.kind === 'vtol_uav' ? 'UAV desplegados en el campo.' : 'Tropas desplegadas desde el aire.',
+          message: air.kind === 'vtol_uav' ? 'UAV desplegado en el campo.' : 'Tropas desplegadas desde el aire.',
           severity: 'info',
         });
       }
@@ -622,7 +700,14 @@ function updateTransport(sim: GameSimulation, air: AirUnitState, dt: number): vo
     }
     case 'outbound': {
       if (flyToward(air, air.exit, dt)) {
-        if (air.cargoSquadIds.length > 0) {
+        if (isMedevac && air.medevacDownedId !== undefined) {
+          const downed = sim.getDowned(air.medevacDownedId);
+          if (downed) {
+            downed.vtolExtractingAirId = null;
+            sim.completeDownedRescue(downed, air.exit);
+            sim.emitEvent({ type: 'vtol_deploy', pos: { ...air.exit }, radius: 6, team: air.team, kind: air.kind });
+          }
+        } else if (air.cargoSquadIds.length > 0) {
           unloadAirCargo(sim, air, air.exit, true);
           sim.emitEvent({ type: 'vtol_deploy', pos: { ...air.exit }, radius: 6, team: air.team, kind: air.kind });
         }

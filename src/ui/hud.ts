@@ -211,6 +211,10 @@ export class GameHUD {
 
   private lobbyMapId: MapId = 'rift_pass_2p';
   private selectedMode: GameMode = 'skirmish_vp';
+  private cohesionEnabled = true;
+  private cohesionBannerText = '';
+  private cohesionBannerUntil = 0;
+  private cohesionBannerMine = false;
   private lobbySlots: PlayerSlotConfig[] = [
     {
       slot: 0,
@@ -509,6 +513,16 @@ export class GameHUD {
             </div>
           </div>
 
+          <div class="cohesion-toggle-row">
+            <button class="cohesion-toggle-btn ${this.cohesionEnabled ? 'active' : ''}" id="btn-toggle-cohesion">
+              <span class="ct-pill">${this.cohesionEnabled ? 'ACTIVADA' : 'DESACTIVADA'}</span>
+              <div>
+                <strong>Cohesión de Ejército (Moral Global) y Rescate de Heridos</strong>
+                <span>Perdés si tu cohesión llega a 0% · &lt;30% penaliza refuerzos y pánico · 50% de heridos críticos rescatables (Felswand túneles, Xiscars Estasis/VTOL, Vesp Celadora).</span>
+              </div>
+            </button>
+          </div>
+
           <div class="menu-controls-hint">
             <span><strong>F1–F4:</strong> Base / F2 / Taller / Arsenal</span>
             <span><strong>R:</strong> Reforzar</span>
@@ -709,6 +723,16 @@ export class GameHUD {
               </div>
             </div>
 
+            <div class="cohesion-toggle-row">
+              <button class="cohesion-toggle-btn ${lobby.cohesionEnabled ? 'active' : ''}" id="btn-onl-toggle-cohesion" ${!isHost ? 'disabled' : ''}>
+                <span class="ct-pill">${lobby.cohesionEnabled ? 'ACTIVADA' : 'DESACTIVADA'}</span>
+                <div>
+                  <strong>Cohesión de Ejército (Moral Global) y Rescate de Heridos</strong>
+                  <span>Perdés si tu cohesión llega a 0% · &lt;30% penaliza refuerzos y pánico · Heridos rescatables por facción.</span>
+                </div>
+              </button>
+            </div>
+
             <div class="online-chat-box">
               <div class="online-chat-log" id="online-chat-log">${chatHtml}</div>
               <div class="online-chat-form">
@@ -823,6 +847,11 @@ export class GameHUD {
           };
         });
 
+        this.menuRoot.querySelector<HTMLButtonElement>('#btn-toggle-cohesion')?.addEventListener('click', () => {
+          this.cohesionEnabled = !this.cohesionEnabled;
+          renderMenu();
+        });
+
         const startBtn = this.menuRoot.querySelector<HTMLButtonElement>('#btn-start-match');
         if (startBtn) {
           startBtn.onclick = () => {
@@ -848,6 +877,8 @@ export class GameHUD {
             this.callbacks.onStartMatch({
               playerFaction: this.lobbySlots[0].faction,
               gameMode: this.selectedMode,
+              cohesionEnabled: this.cohesionEnabled,
+              seed: Math.floor(Math.random() * 0x7fffffff) + 1,
               difficulty: topDiff,
               mapId: resolvedMap,
               players: this.lobbySlots.map((s) => ({ ...s })),
@@ -883,6 +914,7 @@ export class GameHUD {
           this.callbacks.onCreateOnlineRoom?.(nick || 'Anfitrión', {
             mapId: this.lobbyMapId,
             gameMode: this.selectedMode,
+            cohesionEnabled: this.cohesionEnabled,
           });
         });
 
@@ -1090,6 +1122,12 @@ export class GameHUD {
           };
         });
 
+        this.menuRoot.querySelector<HTMLButtonElement>('#btn-onl-toggle-cohesion')?.addEventListener('click', () => {
+          this.callbacks.onUpdateOnlineLobby?.((lb) => {
+            lb.cohesionEnabled = !lb.cohesionEnabled;
+          });
+        });
+
         this.menuRoot.querySelector<HTMLButtonElement>('#btn-start-online')?.addEventListener('click', () => {
           this.onlineCopyHint = '';
           this.callbacks.onStartOnlineMatch?.();
@@ -1236,11 +1274,36 @@ export class GameHUD {
       .map((pid) => `${sim.players[pid].name} (${FACTIONS[sim.players[pid].faction].name}, Eq.${sim.players[pid].alliance})`)
       .join(' · ');
 
+    const cohesionStripHtml = sim.cohesionEnabled
+      ? `<div class="cohesion-strip" id="hud-cohesion-strip">
+          ${sim.activePlayerIds
+            .map((pid) => {
+              const p = sim.players[pid];
+              return `
+                <div class="coh-bar-card" id="hud-coh-card-${pid}">
+                  <div class="coh-bar-head">
+                    <span><span class="al-pip" style="background:${p.colorCss}"></span> ${pid === me ? 'TÚ' : escapeHtml(p.name)}</span>
+                    <strong id="hud-coh-val-${pid}">100%</strong>
+                  </div>
+                  <div class="coh-bar-track">
+                    <div class="coh-bar-thresh" title="Umbral crítico 30%"></div>
+                    <div class="coh-bar-fill" id="hud-coh-fill-${pid}" style="width:100%;background:${p.colorCss}"></div>
+                  </div>
+                </div>`;
+            })
+            .join('')}
+        </div>
+        <div class="cohesion-banner hidden" id="hud-cohesion-banner"></div>`
+      : '';
+
     this.hudRoot.innerHTML = `
       <div class="hud-top">
         <div class="toast-feed" id="hud-toasts"></div>
 
-        ${scoreBarHtml}
+        <div class="top-center-stack">
+          ${scoreBarHtml}
+          ${cohesionStripHtml}
+        </div>
 
         <div class="top-right-wrap">
           <button class="phosphorus-btn hidden" id="btn-phosphorus" title="Artillería de Fósforo Blanco [B] (25 Nácar Negro) — ¡Arrasa enemigos Y aliados!">
@@ -1385,6 +1448,7 @@ export class GameHUD {
       f3Q: this.hudRoot.querySelector('#hud-f3-q'),
       f4Q: this.hudRoot.querySelector('#hud-f4-q'),
       toasts: this.hudRoot.querySelector('#hud-toasts'),
+      cohesionBanner: this.hudRoot.querySelector('#hud-cohesion-banner'),
       pauseModal: this.hudRoot.querySelector('#hud-pause-modal'),
       victoryModal: this.hudRoot.querySelector('#hud-victory-modal'),
     };
@@ -1649,6 +1713,12 @@ export class GameHUD {
     }
   }
 
+  showCohesionBanner(text: string, isMine: boolean): void {
+    this.cohesionBannerText = text;
+    this.cohesionBannerMine = isMine;
+    this.cohesionBannerUntil = performance.now() + 4200;
+  }
+
   pushToast(message: string, severity: 'info' | 'warning' | 'danger' = 'info', pos?: Vec2): void {
     const now = performance.now();
     this.toasts.unshift({
@@ -1721,8 +1791,43 @@ export class GameHUD {
         setBtn(this.els.airCas, this.els.airCasMeta, r0.casCooldown, `${AIR_CONFIG.cas.costNacar}N`,
           r0.nacar >= AIR_CONFIG.cas.costNacar, hasCas, tmk === 'cas', 'F4');
         const guardSel = controller.getSelectedSquads().some((s) => getUnitDef(s.defId).canRequestExtraction);
-        setBtn(this.els.airExt, this.els.airExtMeta, r0.vtolCooldown, `${AIR_CONFIG.extract.costReq}R`,
-          r0.req >= AIR_CONFIG.extract.costReq && r0.alloy >= AIR_CONFIG.extract.costAlloy, guardSel, false, 'Guardia');
+        const hasDownedMedevac = sim.downedUnits.some(
+          (d) => d.team === me && d.carrierSquadId === null && d.vtolExtractingAirId === null
+        );
+        setBtn(
+          this.els.airExt,
+          this.els.airExtMeta,
+          r0.vtolCooldown,
+          `${AIR_CONFIG.extract.costReq}R`,
+          r0.req >= AIR_CONFIG.extract.costReq && r0.alloy >= AIR_CONFIG.extract.costAlloy,
+          guardSel || hasDownedMedevac,
+          false,
+          'Guardia'
+        );
+      }
+    }
+
+    // Army Cohesion top strip + floating impact banner
+    if (sim.cohesionEnabled) {
+      for (const pid of sim.activePlayerIds) {
+        const val = Math.max(0, Math.round(sim.resources[pid].cohesion));
+        const valEl = this.hudRoot.querySelector<HTMLElement>(`#hud-coh-val-${pid}`);
+        const fillEl = this.hudRoot.querySelector<HTMLElement>(`#hud-coh-fill-${pid}`);
+        const cardEl = this.hudRoot.querySelector<HTMLElement>(`#hud-coh-card-${pid}`);
+        if (valEl) valEl.textContent = `${val}%`;
+        if (fillEl) fillEl.style.width = `${val}%`;
+        if (cardEl) {
+          cardEl.classList.toggle('critical', val > 0 && val < 30);
+          cardEl.classList.toggle('collapsed', val <= 0);
+        }
+      }
+      if (this.els.cohesionBanner) {
+        const show = performance.now() < this.cohesionBannerUntil && this.cohesionBannerText.length > 0;
+        this.els.cohesionBanner.classList.toggle('hidden', !show);
+        if (show) {
+          this.els.cohesionBanner.textContent = this.cohesionBannerText;
+          this.els.cohesionBanner.classList.toggle('mine', this.cohesionBannerMine);
+        }
       }
     }
 
@@ -2777,13 +2882,17 @@ export class GameHUD {
     const won = sim.isPlayerWinner(me);
     const winAl = sim.winnerAlliance;
     const reasonText =
-      sim.winReason === 'victory_points'
+      sim.winReason === 'cohesion_collapsed'
         ? won
-          ? 'Los equipos rivales llegaron a 0 puntos estratégicos.'
-          : `Tu equipo llegó a 0 puntos estratégicos (gana Equipo ${winAl}).`
-        : won
-          ? 'Todos los Cuarteles rivales fueron reducidos a escombros.'
-          : `Tu equipo fue eliminado (gana Equipo ${winAl}).`;
+          ? 'La cohesión del ejército rival colapsó al 0%.'
+          : `Tu ejército colapsó por pérdida de cohesión al 0% (gana Equipo ${winAl}).`
+        : sim.winReason === 'victory_points'
+          ? won
+            ? 'Los equipos rivales llegaron a 0 puntos estratégicos.'
+            : `Tu equipo llegó a 0 puntos estratégicos (gana Equipo ${winAl}).`
+          : won
+            ? 'Todos los Cuarteles rivales fueron reducidos a escombros.'
+            : `Tu equipo fue eliminado (gana Equipo ${winAl}).`;
 
     const mins = Math.floor(sim.time / 60);
     const secs = Math.floor(sim.time % 60);

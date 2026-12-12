@@ -27,6 +27,7 @@ export function computeSimHash(sim: GameSimulation): number {
     h = fnvMix(h, Math.round(r.alloy * 10));
     h = fnvMix(h, Math.round(r.nacar * 10));
     h = fnvMix(h, r.popUsed);
+    h = fnvMix(h, Math.round(r.cohesion * 10));
   }
 
   for (const al of sim.activeAlliances) {
@@ -63,6 +64,16 @@ export function computeSimHash(sim: GameSimulation): number {
     h = fnvMix(h, Math.round(air.pos.x * 100));
     h = fnvMix(h, Math.round(air.pos.z * 100));
     h = fnvMix(h, Math.round(air.hp * 10));
+  }
+
+  for (const d of sim.downedUnits) {
+    h = fnvMix(h, d.id);
+    h = fnvMix(h, Math.round(d.pos.x * 100));
+    h = fnvMix(h, Math.round(d.pos.z * 100));
+    h = fnvMix(h, Math.round(d.bleedTimer * 10));
+    h = fnvMix(h, Math.round(d.hp * 10));
+    h = fnvMix(h, Math.round(d.stasisShieldHp * 10));
+    h = fnvMix(h, d.carrierSquadId ?? -1);
   }
 
   for (const sp of sim.strategicPoints) {

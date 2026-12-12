@@ -660,7 +660,7 @@ export class RTSController {
     );
   }
 
-  /** [C] La Guardia Humana seleccionada solicita extracción rápida por VTOL. */
+  /** [C] La Guardia Humana seleccionada pide extracción VTOL, o rescata un herido Xiscar en estasis. */
   issueExtraction(): void {
     const me = this.requireXiscars();
     if (me === null || !this.sim) return;
@@ -668,7 +668,24 @@ export class RTSController {
       .filter((s) => getUnitDef(s.defId).canRequestExtraction)
       .map((s) => s.id);
     if (ids.length === 0) {
-      this.callbacks.onStatusMessage('Seleccioná una escuadra de Guardia Humana para solicitar extracción.', 'warning');
+      // Si no hay Guardia viva seleccionada, buscar un herido Xiscar en estasis para enviar VTOL médico
+      const downed = this.sim.downedUnits.find(
+        (d) => d.team === me && d.carrierSquadId === null && d.vtolExtractingAirId === null
+      );
+      if (downed) {
+        const res = this.dispatchCmd({ type: 'vtol_medevac', team: me, downedId: downed.id });
+        if (!res.ok) {
+          this.callbacks.onStatusMessage(res.reason ?? 'No se pudo enviar VTOL médico.', 'warning');
+        } else {
+          this.audio.playOrder();
+          this.renderer.vfx.spawnOrderMarker(downed.pos, 0x57d6ff);
+        }
+        return;
+      }
+      this.callbacks.onStatusMessage(
+        'Seleccioná Guardia Humana (o tené un herido en estasis) para solicitar extracción VTOL.',
+        'warning'
+      );
       return;
     }
     const res = this.dispatchCmd({ type: 'vtol_extract', team: me, squadIds: ids });
@@ -1433,6 +1450,57 @@ export class RTSController {
       }
       this.dispatchCmd({ type: 'attack_target', team: me, squadIds: ids, targetSquadId: enemySq.id });
       this.renderer.vfx.spawnOrderMarker(enemySq.pos, 0xff4d4d);
+      this.audio.playOrder();
+      return;
+    }
+
+    // 1b. Downed unit under cursor (ally rescue / Celadora coup-de-grâce / enemy finish off)
+    const downedAlly = this.sim.downedUnits.find(
+      (d) => d.team === me && d.carrierSquadId === null && d.vtolExtractingAirId === null && dist(worldPos, d.pos) <= 4.6
+    );
+    if (downedAlly) {
+      if (downedAlly.faction === 'vesp') {
+        const cel = selected.find((sq) => Boolean(getUnitDef(sq.defId).celadoraAuraRadius));
+        if (cel) {
+          const res = this.dispatchCmd({ type: 'execute_downed', team: me, squadId: cel.id, downedId: downedAlly.id });
+          if (res.ok) {
+            this.renderer.vfx.spawnOrderMarker(downedAlly.pos, 0xff2850);
+            this.audio.playOrder();
+            this.callbacks.onStatusMessage('Celadora avanzando para dar Tiro de Gracia.', 'info');
+            return;
+          }
+        }
+      } else {
+        const rescuer = selected.find((sq) => {
+          const d = getUnitDef(sq.defId);
+          return d.role !== 'vehicle' && sq.defId !== 'xiscars_activos' && !sq.carryingDownedId;
+        });
+        if (rescuer) {
+          const res = this.dispatchCmd({ type: 'rescue_downed', team: me, squadId: rescuer.id, downedId: downedAlly.id });
+          if (res.ok) {
+            this.renderer.vfx.spawnOrderMarker(downedAlly.pos, 0x4cd97b);
+            this.audio.playOrder();
+            this.callbacks.onStatusMessage('Escuadra enviada a rescatar al herido.', 'info');
+            return;
+          } else if (res.reason) {
+            this.callbacks.onStatusMessage(res.reason, 'warning');
+            return;
+          }
+        }
+      }
+    }
+
+    const downedEnemy = this.sim.downedUnits.find(
+      (d) =>
+        this.sim!.isEnemy(me, d.team) &&
+        d.carrierSquadId === null &&
+        d.vtolExtractingAirId === null &&
+        this.sim!.fog.isPosVisible(me, d.pos) &&
+        dist(worldPos, d.pos) <= 4.6
+    );
+    if (downedEnemy) {
+      this.dispatchCmd({ type: 'finish_downed', team: me, squadIds: ids, downedId: downedEnemy.id });
+      this.renderer.vfx.spawnOrderMarker(downedEnemy.pos, 0xff4d4d);
       this.audio.playOrder();
       return;
     }

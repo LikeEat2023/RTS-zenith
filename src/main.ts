@@ -209,6 +209,14 @@ function processEvents(activeSim: GameSimulation, events: SimEvent[]): void {
     renderer.vfx.handleEvent(ev, visible, isAllied, getColorHex);
     audio.playEvent(ev, visible, isAllied, me);
 
+    if (ev.type === 'cohesion_loss') {
+      const pName = activeSim.players[ev.team]?.name ?? `J${ev.team + 1}`;
+      hud.showCohesionBanner(
+        `-${ev.delta}% COHESIÓN (${pName}): ${ev.unitName} · ${ev.reason}`,
+        ev.team === me
+      );
+    }
+
     if (ev.type === 'alert' && ev.team === me) {
       controller.lastAlertPos = ev.pos;
       hud.pushToast(ev.message, ev.severity, ev.pos);

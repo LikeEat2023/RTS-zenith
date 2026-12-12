@@ -158,6 +158,21 @@ export class VFXManager {
         this.spawnDebrisBurst(ev.pos, 0x353b42, ev.kind === 'kamikaze' ? 6 : 16);
         break;
       }
+      case 'unit_downed': {
+        if (!isVisibleToPlayer && !isAlliedToLocal(ev.team)) return;
+        this.spawnExpandingRing(ev.pos, 4.0, ev.hasStasis ? 0x8beeff : 0xffb84d, 0.9);
+        break;
+      }
+      case 'unit_rescued': {
+        if (!isVisibleToPlayer && !isAlliedToLocal(ev.team)) return;
+        this.spawnExpandingRing(ev.pos, 5.0, 0x42e388, 0.9);
+        break;
+      }
+      case 'cohesion_loss': {
+        if (!isVisibleToPlayer && !isAlliedToLocal(ev.team)) return;
+        this.spawnExpandingRing(ev.pos, 6.5, 0xff3b47, 1.0);
+        break;
+      }
       case 'squad_wiped': {
         if (!isVisibleToPlayer) return;
         this.spawnDebrisBurst(ev.pos, getColorHex(ev.team), 8);

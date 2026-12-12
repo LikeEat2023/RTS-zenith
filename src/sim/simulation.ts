@@ -2,6 +2,7 @@ import { AbilityResult, executeSquadAbility } from './abilities';
 import { canWeaponHitAir, damageAirUnit, dispatchAirCommand, findAirTarget, updateAirUnits } from './air';
 import { computeCoverSlots, evaluateDirectionalCover, evaluatePositionCover } from './cover';
 import {
+  COHESION_CONFIG,
   ECONOMY_CONFIG,
   VETERANCY_TIERS,
   getBuildingDef,
@@ -29,6 +30,7 @@ import {
   BuildingKind,
   BuildingState,
   Difficulty,
+  DownedUnitState,
   FactionId,
   GameCommand,
   GameConfig,
@@ -56,13 +58,14 @@ import {
 } from './types';
 
 type CombatTarget = {
-  kind: 'squad' | 'building' | 'tunnel' | 'air';
+  kind: 'squad' | 'building' | 'tunnel' | 'air' | 'downed';
   pos: Vec2;
   radius: number;
   squad?: SquadState;
   building?: BuildingState;
   tunnel?: TunnelLink;
   air?: AirUnitState;
+  downed?: DownedUnitState;
 };
 
 export const SIM_TICK_RATE = 20;
@@ -74,6 +77,7 @@ export class GameSimulation {
   readonly gameMode: GameMode;
   readonly difficulty: Difficulty;
   readonly localPlayerId: TeamId;
+  readonly cohesionEnabled: boolean;
   readonly players: [PlayerState, PlayerState, PlayerState, PlayerState];
   readonly activePlayerIds: TeamId[];
   readonly activeAlliances: AllianceId[];
@@ -83,7 +87,7 @@ export class GameSimulation {
   time = 0;
   winner: TeamId | null = null;
   winnerAlliance: AllianceId | null = null;
-  winReason: 'victory_points' | 'hq_destroyed' | null = null;
+  winReason: 'victory_points' | 'hq_destroyed' | 'cohesion_collapsed' | null = null;
 
   buildings: BuildingState[] = [];
   wires: BarbedWireState[] = [];
@@ -102,7 +106,10 @@ export class GameSimulation {
   pendingStrikes: PendingArtilleryStrike[] = [];
   projectiles: ProjectileState[] = [];
   airUnits: AirUnitState[] = [];
+  downedUnits: DownedUnitState[] = [];
   nextAirId = 1;
+  private nextDownedId = 1;
+  private rngState: number;
   stats: MatchStats;
 
   private events: SimEvent[] = [];
@@ -121,6 +128,8 @@ export class GameSimulation {
     this.gameMode = config.gameMode;
     this.difficulty = config.difficulty;
     this.localPlayerId = config.localPlayerId ?? 0;
+    this.cohesionEnabled = config.cohesionEnabled ?? false;
+    this.rngState = ((config.seed ?? 0x9e3779b9) >>> 0) || 1;
 
     const makeDefaultRes = (vp: number): TeamResources => ({
       req: ECONOMY_CONFIG.startingReq,
@@ -132,6 +141,7 @@ export class GameSimulation {
       popUsed: 0,
       popMax: ECONOMY_CONFIG.popMax,
       victoryPoints: vp,
+      cohesion: COHESION_CONFIG.startingCohesion,
       phosphorusCooldown: 0,
       vtolCooldown: 0,
       uavCooldown: 0,
@@ -547,6 +557,8 @@ export class GameSimulation {
       reinforceQueue: 0,
       reinforceTimer: 0,
       reinforceDuration: 0,
+      carryingDownedId: null,
+      lastFatalHeavyBlast: false,
     };
 
     this.squads.push(squad);
@@ -561,6 +573,148 @@ export class GameSimulation {
 
   getAir(id: number): AirUnitState | undefined {
     return this.airUnits.find((a) => a.id === id && a.hp > 0);
+  }
+
+  getDowned(id: number): DownedUnitState | undefined {
+    return this.downedUnits.find((d) => d.id === id);
+  }
+
+  /** Deterministic PRNG (Mulberry32) so 50% downed rolls stay 100% identical in P2P Lockstep. */
+  nextRandom(): number {
+    this.rngState = (this.rngState + 0x6d2b79f5) | 0;
+    let t = Math.imul(this.rngState ^ (this.rngState >>> 15), 1 | this.rngState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+
+  applyCohesionLoss(team: TeamId, delta: number, unitName: string, reason: string, pos: Vec2): void {
+    if (!this.cohesionEnabled || delta <= 0) return;
+    const res = this.resources[team];
+    const prev = res.cohesion;
+    if (prev <= 0) return;
+    res.cohesion = Math.max(0, prev - delta);
+    this.emitEvent({
+      type: 'cohesion_loss',
+      team,
+      delta,
+      remaining: res.cohesion,
+      unitName,
+      reason,
+      pos: { ...pos },
+    });
+    const facLabel = this.players[team]?.name ?? `J${team + 1}`;
+    const msg = `-${delta}% Cohesión (${facLabel}): ${unitName} — ${reason}`;
+    for (const pid of this.activePlayerIds) {
+      this.emitEvent({
+        type: 'alert',
+        team: pid,
+        pos: { ...pos },
+        message: msg,
+        severity: pid === team ? 'danger' : 'info',
+      });
+    }
+    if (prev >= COHESION_CONFIG.lowThreshold && res.cohesion < COHESION_CONFIG.lowThreshold && res.cohesion > 0) {
+      this.emitEvent({
+        type: 'alert',
+        team,
+        pos: { ...pos },
+        message: '¡COHESIÓN CRÍTICA (<30%)! Refuerzos más lentos y tus tropas entran en pánico mucho más rápido.',
+        severity: 'danger',
+      });
+    }
+  }
+
+  damageDownedUnit(downed: DownedUnitState, rawDamage: number, attackerTeam: TeamId): void {
+    if (!this.isEnemy(attackerTeam, downed.team)) return;
+    if (downed.carrierSquadId !== null || downed.vtolExtractingAirId !== null) return;
+    let rem = rawDamage;
+    if (downed.stasisShieldHp > 0) {
+      const absorbed = Math.min(downed.stasisShieldHp, rem);
+      downed.stasisShieldHp -= absorbed;
+      rem -= absorbed;
+      this.emitEvent({ type: 'ricochet', pos: { ...downed.pos } });
+    }
+    if (rem > 0) {
+      downed.hp -= rem;
+      if (downed.hp <= 0) {
+        downed.hp = 0;
+        this.killDownedUnit(downed, 'Rematado en combate');
+      }
+    }
+  }
+
+  killDownedUnit(downed: DownedUnitState, reason: string, customPenalty?: number): void {
+    const idx = this.downedUnits.indexOf(downed);
+    if (idx < 0) return;
+    this.downedUnits.splice(idx, 1);
+
+    // Clear carrier reference if any
+    if (downed.carrierSquadId !== null) {
+      const carrier = this.getSquad(downed.carrierSquadId);
+      if (carrier && carrier.carryingDownedId === downed.id) {
+        carrier.carryingDownedId = null;
+      }
+    }
+
+    const def = getUnitDef(downed.defId);
+    const isFelsAbandoned =
+      downed.faction === 'felswand' &&
+      !downed.everPickedUp &&
+      def.abandonedCohesionCost !== undefined;
+    const penalty =
+      customPenalty !== undefined
+        ? customPenalty
+        : isFelsAbandoned
+          ? def.abandonedCohesionCost!
+          : (def.cohesionCost ?? 0);
+    const finalReason = isFelsAbandoned ? 'Hermano abandonado sin intento de rescate' : reason;
+    this.applyCohesionLoss(downed.team, penalty, def.shortName, finalReason, downed.pos);
+  }
+
+  completeDownedRescue(downed: DownedUnitState, rescuePos: Vec2): SquadState | null {
+    const idx = this.downedUnits.indexOf(downed);
+    if (idx < 0) return null;
+    this.downedUnits.splice(idx, 1);
+
+    if (downed.carrierSquadId !== null) {
+      const carrier = this.getSquad(downed.carrierSquadId);
+      if (carrier && carrier.carryingDownedId === downed.id) {
+        carrier.carryingDownedId = null;
+      }
+    }
+
+    // Revives FREE at base with 1 living soldier + full veterancy & XP!
+    const revived = this.spawnSquad(downed.team, downed.defId, rescuePos);
+    const def = getUnitDef(downed.defId);
+    revived.xp = downed.xp;
+    revived.vetLevel = downed.vetLevel;
+    const tier = VETERANCY_TIERS[downed.vetLevel];
+    const hasProp = downed.defId === 'vesp_levas' && this.hasUpgrade(downed.team, 'vesp_war_propaganda');
+    const baseHp = hasProp ? def.hpPerModel * 1.2 : def.hpPerModel;
+    const maxHp = Math.round(baseHp * tier.hpMult);
+    revived.moraleMax = Math.round(def.moraleMax * tier.moraleMult);
+    revived.morale = Math.round(revived.moraleMax * 0.75);
+
+    for (let i = 0; i < revived.soldiers.length; i++) {
+      revived.soldiers[i].maxHp = maxHp;
+      if (i === 0) {
+        revived.soldiers[i].alive = true;
+        revived.soldiers[i].hp = Math.round(maxHp * 0.65);
+      } else {
+        revived.soldiers[i].alive = false;
+        revived.soldiers[i].hp = 0;
+      }
+    }
+
+    this.emitEvent({ type: 'unit_rescued', team: downed.team, unitName: def.shortName, pos: { ...revived.pos } });
+    this.emitEvent({
+      type: 'alert',
+      team: downed.team,
+      pos: { ...revived.pos },
+      message: `¡${def.shortName} rescatada! Sobrevive gratis con 1 soldado y su veteranía (reforzá con [R]).`,
+      severity: 'info',
+    });
+    return revived;
   }
 
   getTunnel(id: number): TunnelLink | undefined {
@@ -619,6 +773,7 @@ export class GameSimulation {
     targetBuildingId?: number;
     targetTunnelId?: number;
     targetAirId?: number;
+    targetDownedId?: number;
     speed: number;
     damage: number;
     armorPenetration: number;
@@ -645,6 +800,7 @@ export class GameSimulation {
       targetBuildingId: params.targetBuildingId,
       targetTunnelId: params.targetTunnelId,
       targetAirId: params.targetAirId,
+      targetDownedId: params.targetDownedId,
       speed: params.speed,
       damage: params.damage,
       armorPenetration: params.armorPenetration,
@@ -1244,9 +1400,72 @@ export class GameSimulation {
       case 'vtol_drop':
       case 'vtol_uav_drop':
       case 'vtol_extract':
+      case 'vtol_medevac':
       case 'launch_kamikaze':
       case 'call_cas':
         return dispatchAirCommand(this, cmd);
+
+      case 'rescue_downed': {
+        const sq = this.getSquad(cmd.squadId);
+        const downed = this.getDowned(cmd.downedId);
+        if (!sq || sq.team !== cmd.team || sq.underground || sq.isRetreating || sq.embarkedInSquadId !== null) {
+          return { ok: false, reason: 'Escuadra no disponible para rescatar.' };
+        }
+        if (!downed || downed.team !== cmd.team) {
+          return { ok: false, reason: 'Herido no encontrado.' };
+        }
+        if (downed.faction === 'vesp') {
+          return { ok: false, reason: 'Los Vesp no rescatan heridos (usá una Celadora para Tiro de Gracia).' };
+        }
+        const def = getUnitDef(sq.defId);
+        if (def.role === 'vehicle' || sq.defId === 'xiscars_activos') {
+          return { ok: false, reason: 'Esta unidad no puede cargar heridos.' };
+        }
+        if (sq.carryingDownedId) {
+          return { ok: false, reason: 'Esta escuadra ya está cargando a un herido.' };
+        }
+        if (downed.carrierSquadId !== null || downed.vtolExtractingAirId !== null) {
+          return { ok: false, reason: 'Otro aliado ya está rescatando a ese herido.' };
+        }
+        sq.order = { type: 'rescue_downed', targetDownedId: downed.id, targetPos: { ...downed.pos } };
+        sq.path = this.nav.findPath(sq.pos, downed.pos, 'infantry');
+        return { ok: true };
+      }
+
+      case 'execute_downed': {
+        const sq = this.getSquad(cmd.squadId);
+        const downed = this.getDowned(cmd.downedId);
+        if (!sq || sq.team !== cmd.team || sq.underground || sq.isRetreating || sq.embarkedInSquadId !== null) {
+          return { ok: false, reason: 'Unidad no disponible.' };
+        }
+        if (!downed || downed.team !== cmd.team || downed.faction !== 'vesp') {
+          return { ok: false, reason: 'Solo podés dar Tiro de Gracia a un herido Vesp.' };
+        }
+        const def = getUnitDef(sq.defId);
+        if (!def.celadoraAuraRadius) {
+          return { ok: false, reason: 'Solo una Celadora o Escarabajo puede dar el Tiro de Gracia.' };
+        }
+        sq.order = { type: 'execute_downed', targetDownedId: downed.id, targetPos: { ...downed.pos } };
+        sq.path = this.nav.findPath(sq.pos, downed.pos, def.role === 'vehicle' ? 'vehicle' : 'infantry');
+        return { ok: true };
+      }
+
+      case 'finish_downed': {
+        const downed = this.getDowned(cmd.downedId);
+        if (!downed || !this.isEnemy(cmd.team, downed.team)) {
+          return { ok: false, reason: 'Herido enemigo no encontrado.' };
+        }
+        let issued = false;
+        for (const id of cmd.squadIds) {
+          const sq = this.getSquad(id);
+          if (!sq || sq.team !== cmd.team || sq.underground || sq.isRetreating || sq.embarkedInSquadId !== null)
+            continue;
+          sq.order = { type: 'finish_downed', targetDownedId: downed.id, targetPos: { ...downed.pos } };
+          sq.path = [];
+          issued = true;
+        }
+        return issued ? { ok: true } : { ok: false };
+      }
 
       case 'use_ability': {
         const sq = this.getSquad(cmd.squadId);
@@ -1363,6 +1582,7 @@ export class GameSimulation {
     this.updateHazardZones(dt);
     updateAirUnits(this, dt); // antes de updateSquads: el cargamento embarcado sigue a la aeronave sin retraso
     this.updateSquads(dt);
+    this.updateDownedUnits(dt);
     this.updateProjectiles(dt);
     this.cleanupDeadEntities();
 
@@ -1878,6 +2098,7 @@ export class GameSimulation {
               if (s.hp <= 0) {
                 s.hp = 0;
                 s.alive = false;
+                sq.lastFatalHeavyBlast = true;
                 this.onSoldierKilled(sq, zone.team);
               }
             }
@@ -2044,7 +2265,11 @@ export class GameSimulation {
         if (sq.underground || !this.canSquadReinforceAtCurrentPos(sq)) {
           this.cancelReinforcements(sq);
         } else {
-          sq.reinforceTimer -= dt;
+          const reinforceRate =
+            this.cohesionEnabled && this.resources[sq.team].cohesion < COHESION_CONFIG.lowThreshold
+              ? COHESION_CONFIG.lowReinforceSpeedMult
+              : 1.0;
+          sq.reinforceTimer -= dt * reinforceRate;
           if (sq.reinforceTimer <= 0) {
             const deadSoldier = sq.soldiers.find((s) => !s.alive);
             sq.reinforceQueue--;
@@ -2238,6 +2463,70 @@ export class GameSimulation {
         continue;
       }
 
+      if (sq.order.type === 'rescue_downed' && sq.order.targetDownedId !== undefined) {
+        const downed = this.getDowned(sq.order.targetDownedId);
+        if (!downed || downed.carrierSquadId !== null || downed.vtolExtractingAirId !== null || sq.carryingDownedId) {
+          sq.order = { type: 'idle' };
+          sq.path = [];
+        } else if (dist(sq.pos, downed.pos) <= 4.4) {
+          downed.carrierSquadId = sq.id;
+          downed.everPickedUp = true;
+          sq.carryingDownedId = downed.id;
+          const myHq = this.getHQ(sq.team);
+          if (myHq && myHq.hp > 0) {
+            sq.order = { type: 'move', targetPos: { ...myHq.rallyPoint } };
+            sq.path = this.nav.findPath(sq.pos, myHq.rallyPoint, 'infantry');
+          } else {
+            sq.order = { type: 'idle' };
+            sq.path = [];
+          }
+          this.emitEvent({
+            type: 'alert',
+            team: sq.team,
+            pos: { ...downed.pos },
+            message: `${def.shortName} recogió al herido. ¡Llevalo a la base${sq.faction === 'felswand' ? ' o a un túnel' : ''}!`,
+            severity: 'info',
+          });
+        } else if (sq.path.length === 0 || dist(sq.path[sq.path.length - 1], downed.pos) > 3.5) {
+          sq.path = this.nav.findPath(sq.pos, downed.pos, 'infantry');
+        }
+      }
+
+      if (sq.order.type === 'execute_downed' && sq.order.targetDownedId !== undefined) {
+        const downed = this.getDowned(sq.order.targetDownedId);
+        if (!downed || downed.team !== sq.team || downed.faction !== 'vesp') {
+          sq.order = { type: 'idle' };
+          sq.path = [];
+        } else if (dist(sq.pos, downed.pos) <= 10.5) {
+          // Celadora Coup-de-Grâce: executes wounded Vesp to inspire Fanatical Fervor in 24m!
+          const dPos = { ...downed.pos };
+          this.killDownedUnit(downed, 'Tiro de Gracia de Celadora');
+          this.stats.executionsPerformed[sq.team]++;
+          this.emitEvent({
+            type: 'execution',
+            celadoraPos: { ...sq.pos },
+            victimPos: dPos,
+            radius: COHESION_CONFIG.celadoraMercyRadius,
+            team: sq.team,
+          });
+          for (const ally of this.squads) {
+            if (!this.isAllied(ally.team, sq.team) || ally.faction !== 'vesp' || ally.underground || ally.embarkedInSquadId !== null)
+              continue;
+            if (!ally.soldiers.some((s) => s.alive)) continue;
+            if (dist(ally.pos, dPos) <= COHESION_CONFIG.celadoraMercyRadius) {
+              ally.status.fervorTimer = Math.max(ally.status.fervorTimer, COHESION_CONFIG.celadoraMercyDuration);
+              ally.morale = ally.moraleMax;
+              ally.moraleState = 'fervor';
+            }
+          }
+          sq.order = { type: 'idle' };
+          sq.path = [];
+          continue;
+        } else if (sq.path.length === 0 || dist(sq.path[sq.path.length - 1], downed.pos) > 3.5) {
+          sq.path = this.nav.findPath(sq.pos, downed.pos, navMode);
+        }
+      }
+
       // 4) Special engineer / tunnel / embark orders
       if (sq.order.type === 'enter_tunnel' && sq.order.targetTunnelId !== undefined) {
         const tunnel = this.getTunnel(sq.order.targetTunnelId);
@@ -2397,6 +2686,7 @@ export class GameSimulation {
       if (sq.status.slowedTimer > 0) moveSpeed *= 0.68;
       if (sq.status.suppressedTimer > 0 && def.role !== 'vehicle') moveSpeed *= 0.42;
       if (sq.moraleState === 'wavering') moveSpeed *= 0.85;
+      if (sq.carryingDownedId) moveSpeed *= COHESION_CONFIG.carrySpeedMult;
 
       // 6) Combat acquisition & movement
       const target = this.acquireTarget(sq, def, effWeapon);
@@ -2409,10 +2699,12 @@ export class GameSimulation {
         sq.order.type === 'embark' ||
         sq.order.type === 'build_structure' ||
         sq.order.type === 'build_wire' ||
-        sq.order.type === 'cut_wire'
+        sq.order.type === 'cut_wire' ||
+        sq.order.type === 'rescue_downed' ||
+        sq.order.type === 'execute_downed'
       ) {
         shouldMove = sq.path.length > 0;
-      } else if (sq.order.type === 'attack_target' || sq.order.type === 'melee_charge') {
+      } else if (sq.order.type === 'attack_target' || sq.order.type === 'melee_charge' || sq.order.type === 'finish_downed') {
         if (!target) {
           sq.order = { type: 'idle' };
           sq.path = [];
@@ -2477,6 +2769,82 @@ export class GameSimulation {
     }
   }
 
+  private updateDownedUnits(dt: number): void {
+    for (let i = this.downedUnits.length - 1; i >= 0; i--) {
+      const d = this.downedUnits[i];
+      if (d.vtolExtractingAirId !== null) {
+        const air = this.getAir(d.vtolExtractingAirId);
+        if (!air) {
+          d.vtolExtractingAirId = null;
+        } else {
+          // Bleed timer frozen while medical VTOL is extracting!
+          if (air.phase === 'outbound') {
+            d.pos.x = air.pos.x;
+            d.pos.z = air.pos.z;
+          }
+          continue;
+        }
+      }
+
+      if (d.carrierSquadId !== null) {
+        const carrier = this.getSquad(d.carrierSquadId);
+        if (!carrier || !carrier.soldiers.some((s) => s.alive)) {
+          d.carrierSquadId = null;
+        } else {
+          // Bleed timer paused while carried by allied squad (works through Felswand tunnels too!)
+          d.pos.x = carrier.pos.x;
+          d.pos.z = carrier.pos.z;
+          const hq = this.getHQ(d.team);
+          if (!carrier.underground && hq && hq.hp > 0 && dist(carrier.pos, hq.pos) <= ECONOMY_CONFIG.reinforceRadiusFromHq) {
+            this.completeDownedRescue(d, hq.rallyPoint);
+          }
+          continue;
+        }
+      }
+
+      // Passive Celadora Coup-de-Grâce if an idle Vesp Celadora stands right next to a downed Vesp
+      if (d.faction === 'vesp') {
+        const nearbyCel = this.squads.find(
+          (s) =>
+            s.team === d.team &&
+            !s.underground &&
+            !s.isRetreating &&
+            s.soldiers.some((m) => m.alive) &&
+            Boolean(getUnitDef(s.defId).celadoraAuraRadius) &&
+            dist(s.pos, d.pos) <= 9.0
+        );
+        if (nearbyCel) {
+          const dPos = { ...d.pos };
+          this.killDownedUnit(d, 'Tiro de Gracia de Celadora');
+          this.stats.executionsPerformed[nearbyCel.team]++;
+          this.emitEvent({
+            type: 'execution',
+            celadoraPos: { ...nearbyCel.pos },
+            victimPos: dPos,
+            radius: COHESION_CONFIG.celadoraMercyRadius,
+            team: nearbyCel.team,
+          });
+          for (const ally of this.squads) {
+            if (!this.isAllied(ally.team, nearbyCel.team) || ally.faction !== 'vesp' || ally.underground || ally.embarkedInSquadId !== null)
+              continue;
+            if (!ally.soldiers.some((s) => s.alive)) continue;
+            if (dist(ally.pos, dPos) <= COHESION_CONFIG.celadoraMercyRadius) {
+              ally.status.fervorTimer = Math.max(ally.status.fervorTimer, COHESION_CONFIG.celadoraMercyDuration);
+              ally.morale = ally.moraleMax;
+              ally.moraleState = 'fervor';
+            }
+          }
+          continue;
+        }
+      }
+
+      d.bleedTimer -= dt;
+      if (d.bleedTimer <= 0) {
+        this.killDownedUnit(d, 'Desangrado en el campo');
+      }
+    }
+  }
+
   private unloadTransportCargo(transport: SquadState, damagedEject: boolean): void {
     const cargo = [...transport.cargoSquadIds];
     transport.cargoSquadIds = [];
@@ -2533,8 +2901,10 @@ export class GameSimulation {
     const sq = this.getSquad(squadId);
     if (!sq || !sq.soldiers.some((s) => s.alive)) return;
 
-    sq.xp += amount;
     const def = getUnitDef(sq.defId);
+    if (def.canGainVeterancy === false) return;
+
+    sq.xp += amount;
     const hasProp = sq.defId === 'vesp_levas' && this.hasUpgrade(sq.team, 'vesp_war_propaganda');
     const baseHp = hasProp ? def.hpPerModel * 1.2 : def.hpPerModel;
 
@@ -2760,6 +3130,20 @@ export class GameSimulation {
     _def: ReturnType<typeof getUnitDef>,
     weapon: WeaponStats
   ): CombatTarget | null {
+    if (sq.order.type === 'finish_downed' && sq.order.targetDownedId !== undefined) {
+      const downed = this.getDowned(sq.order.targetDownedId);
+      if (
+        downed &&
+        this.isEnemy(sq.team, downed.team) &&
+        downed.carrierSquadId === null &&
+        downed.vtolExtractingAirId === null &&
+        this.fog.isPosVisible(sq.team, downed.pos)
+      ) {
+        return { kind: 'downed', pos: downed.pos, radius: 1.2, downed };
+      }
+      return null;
+    }
+
     if (sq.order.type === 'attack_target' || sq.order.type === 'melee_charge') {
       if (sq.order.targetSquadId !== undefined) {
         const enemy = this.getSquad(sq.order.targetSquadId);
@@ -2863,6 +3247,16 @@ export class GameSimulation {
       return { kind: 'building', pos: bestB.pos, radius: bestB.radius, building: bestB };
     }
 
+    // Auto-finish visible enemy downed units if no active combat threats are in range
+    for (const d of this.downedUnits) {
+      if (!this.isEnemy(sq.team, d.team) || d.carrierSquadId !== null || d.vtolExtractingAirId !== null) continue;
+      if (!this.fog.isPosVisible(sq.team, d.pos)) continue;
+      if (!this.canFireAt(weapon, sq.pos, d.pos)) continue;
+      if (dist(sq.pos, d.pos) <= aggroRange) {
+        return { kind: 'downed', pos: d.pos, radius: 1.2, downed: d };
+      }
+    }
+
     return null;
   }
 
@@ -2908,6 +3302,7 @@ export class GameSimulation {
     const vetDmg = getVetBonuses(sq.vetLevel).damageMult;
     let fireRateMult = sq.moraleState === 'wavering' ? 0.75 : 1.0;
     if (sq.status.suppressedTimer > 0) fireRateMult *= 0.65;
+    if (sq.carryingDownedId) fireRateMult *= COHESION_CONFIG.carryFireRateMult;
 
     for (const s of sq.soldiers) {
       if (!s.alive) continue;
@@ -2957,6 +3352,7 @@ export class GameSimulation {
             targetBuildingId: target.building?.id,
             targetTunnelId: target.tunnel?.id,
             targetAirId: target.air?.id,
+            targetDownedId: target.downed?.id,
             speed: weapon.projectileSpeed,
             damage: weapon.damage * rangeMult * vetDmg * heatMult,
             armorPenetration: weapon.armorPenetration,
@@ -3048,9 +3444,15 @@ export class GameSimulation {
       if (air) {
         damageAirUnit(this, air, p.damage, p.armorPenetration, p.canDamageArmor, p.team, p.attackerSquadId);
       }
+    } else if (p.targetDownedId !== undefined) {
+      const downed = this.getDowned(p.targetDownedId);
+      if (downed) {
+        this.damageDownedUnit(downed, p.damage, p.team);
+      }
     } else if (p.targetSquadId !== undefined) {
       const sq = this.getSquad(p.targetSquadId);
       if (sq && !sq.underground && sq.embarkedInSquadId === null) {
+        const isHeavyBlast = p.damageType === 'explosive' || p.damageType === 'seismic';
         this.applyDamageToSquad(
           sq,
           p.damage,
@@ -3061,7 +3463,8 @@ export class GameSimulation {
           p.sourcePos,
           p.ignoresCover,
           p.attackerSquadId,
-          p.canDamageArmor
+          p.canDamageArmor,
+          isHeavyBlast
         );
       }
     } else if (p.targetBuildingId !== undefined) {
@@ -3121,6 +3524,8 @@ export class GameSimulation {
       );
     } else if (target.kind === 'tunnel' && target.tunnel) {
       this.applyDamageToTunnel(target.tunnel, damage, attackerSquad?.id);
+    } else if (target.kind === 'downed' && target.downed) {
+      this.damageDownedUnit(target.downed, damage, attackerTeam);
     }
   }
 
@@ -3150,6 +3555,7 @@ export class GameSimulation {
           sq.status.corrodedTimer = Math.max(sq.status.corrodedTimer, 8.0);
           sq.status.slowedTimer = Math.max(sq.status.slowedTimer, 3.0);
         }
+        const isHeavyBlast = _damageType === 'explosive' || _damageType === 'seismic';
         this.applyDamageToSquad(
           sq,
           damage * falloff,
@@ -3160,8 +3566,18 @@ export class GameSimulation {
           center,
           true,
           attackerSquadId,
-          canDamageArmor
+          canDamageArmor,
+          isHeavyBlast
         );
+      }
+    }
+
+    for (const d of [...this.downedUnits]) {
+      if (!this.isEnemy(attackerTeam, d.team) || d.carrierSquadId !== null || d.vtolExtractingAirId !== null) continue;
+      const dSq = distSq(center, d.pos);
+      if (dSq <= rSq + 4) {
+        const falloff = clamp(1 - Math.sqrt(dSq) / (radius * 1.25), 0.35, 1.0);
+        this.damageDownedUnit(d, damage * falloff, attackerTeam);
       }
     }
 
@@ -3190,7 +3606,8 @@ export class GameSimulation {
     attackerPos?: Vec2,
     ignoreCover = false,
     attackerSquadId?: number,
-    canDamageArmor = false
+    canDamageArmor = false,
+    isHeavyBlast = false
   ): number {
     const living = sq.soldiers.filter((s) => s.alive);
     if (living.length === 0) return 0;
@@ -3255,6 +3672,7 @@ export class GameSimulation {
     }
 
     if (kills > 0 && !sq.soldiers.some((s) => s.alive)) {
+      if (isHeavyBlast) sq.lastFatalHeavyBlast = true;
       this.awardSquadXp(attackerSquadId, ECONOMY_CONFIG.xpPerSquadWipe);
     }
 
@@ -3282,7 +3700,14 @@ export class GameSimulation {
     }
 
     const chargeFactor = sq.order.type === 'melee_charge' ? 0.75 : 1.0;
-    sq.morale = Math.max(0, sq.morale - amount * def.moraleResistance * celadoraFactor * chargeFactor);
+    const lowCohesionFactor =
+      this.cohesionEnabled && this.resources[sq.team].cohesion < COHESION_CONFIG.lowThreshold
+        ? COHESION_CONFIG.lowMoraleDamageMult
+        : 1.0;
+    sq.morale = Math.max(
+      0,
+      sq.morale - amount * def.moraleResistance * celadoraFactor * chargeFactor * lowCohesionFactor
+    );
   }
 
   private onSoldierKilled(sq: SquadState, attackerTeam: TeamId, attackerSquadId?: number): void {
@@ -3365,6 +3790,18 @@ export class GameSimulation {
         if (sq.cargoSquadIds.length > 0) {
           this.unloadTransportCargo(sq, true);
         }
+
+        // If this squad was carrying a downed ally, BOTH are 100% eradicated with NO rescue chance!
+        const wasCarrying = Boolean(sq.carryingDownedId);
+        if (sq.carryingDownedId) {
+          const carried = this.getDowned(sq.carryingDownedId);
+          sq.carryingDownedId = null;
+          if (carried) {
+            carried.carrierSquadId = null;
+            this.killDownedUnit(carried, 'Portador interceptado y erradicado');
+          }
+        }
+
         this.stats.squadsLost[sq.team]++;
         const lossDef = getUnitDef(sq.defId);
         if (lossDef.lossPenalty) {
@@ -3380,6 +3817,65 @@ export class GameSimulation {
             severity: 'danger',
           });
         }
+
+        const eligibleForDowned =
+          this.cohesionEnabled &&
+          Boolean(lossDef.canBeDowned) &&
+          !wasCarrying &&
+          !sq.lastFatalHeavyBlast &&
+          this.nextRandom() < COHESION_CONFIG.downedChance;
+
+        if (eligibleForDowned) {
+          const hasStasis = Boolean(lossDef.hasStasisShield);
+          const downed: DownedUnitState = {
+            id: this.nextDownedId++,
+            defId: sq.defId,
+            faction: sq.faction,
+            team: sq.team,
+            pos: { ...sq.pos },
+            bleedTimer: COHESION_CONFIG.bleedDuration,
+            maxBleedTimer: COHESION_CONFIG.bleedDuration,
+            hp: COHESION_CONFIG.downedHp,
+            maxHp: COHESION_CONFIG.downedHp,
+            stasisShieldHp: hasStasis ? COHESION_CONFIG.stasisShieldHp : 0,
+            stasisShieldMaxHp: hasStasis ? COHESION_CONFIG.stasisShieldHp : 0,
+            vetLevel: sq.vetLevel,
+            xp: sq.xp,
+            carrierSquadId: null,
+            vtolExtractingAirId: null,
+            everPickedUp: false,
+          };
+          this.downedUnits.push(downed);
+          this.emitEvent({
+            type: 'unit_downed',
+            downedId: downed.id,
+            team: sq.team,
+            faction: sq.faction,
+            pos: { ...sq.pos },
+            hasStasis,
+          });
+          this.emitEvent({
+            type: 'alert',
+            team: sq.team,
+            pos: { ...sq.pos },
+            message: hasStasis
+              ? `¡${lossDef.shortName} en ESTASIS (45s)! Rescatala con infantería o VTOL médico [C] para evitar -${lossDef.cohesionCost}% Cohesión.`
+              : sq.faction === 'felswand'
+                ? `¡${lossDef.shortName} abatida (45s)! Mandá una escuadra a rescatarla o sufrirás -${lossDef.abandonedCohesionCost ?? 15}% Cohesión.`
+                : sq.faction === 'vesp'
+                  ? `¡${lossDef.shortName} agonizante! Acercá una Celadora para Tiro de Gracia (Fervor Fanático).`
+                  : `¡${lossDef.shortName} abatida (45s)! Rescatala antes de que se desangre.`,
+            severity: 'warning',
+          });
+        } else if (this.cohesionEnabled && (lossDef.cohesionCost ?? 0) > 0) {
+          const reason = sq.lastFatalHeavyBlast
+            ? 'Aniquilada por explosión pesada'
+            : wasCarrying
+              ? 'Erradicada durante el rescate'
+              : 'Escuadra erradicada';
+          this.applyCohesionLoss(sq.team, lossDef.cohesionCost ?? 0, lossDef.shortName, reason, sq.pos);
+        }
+
         this.emitEvent({ type: 'squad_wiped', pos: { ...sq.pos }, team: sq.team, defId: sq.defId });
         this.squads.splice(i, 1);
       }
@@ -3392,6 +3888,7 @@ export class GameSimulation {
       if (this.gameMode === 'skirmish_vp' && this.allianceVp[al] <= 0) continue;
       const hasAlivePlayer = this.activePlayerIds.some((pid) => {
         if (this.getAlliance(pid) !== al || this.players[pid].eliminated) return false;
+        if (this.cohesionEnabled && this.resources[pid].cohesion <= 0) return false;
         const hq = this.getHQ(pid);
         return Boolean(hq && hq.hp > 0);
       });
@@ -3401,11 +3898,21 @@ export class GameSimulation {
   }
 
   private checkWinConditions(): void {
-    // Sync elimination flags for HQ destruction
+    // Sync elimination flags for HQ destruction OR Army Cohesion collapse (individual per player in 2v2!)
     for (const pid of this.activePlayerIds) {
+      if (this.players[pid].eliminated) continue;
       const hq = this.getHQ(pid);
       if (!hq || hq.hp <= 0) {
         this.players[pid].eliminated = true;
+      } else if (this.cohesionEnabled && this.resources[pid].cohesion <= 0) {
+        this.players[pid].eliminated = true;
+        this.emitEvent({
+          type: 'alert',
+          team: pid,
+          pos: { ...hq.pos },
+          message: `¡COHESIÓN AL 0%! El ejército de ${this.players[pid].name} colapsó.`,
+          severity: 'danger',
+        });
       }
     }
 
@@ -3418,7 +3925,12 @@ export class GameSimulation {
       const lostByVp =
         this.gameMode === 'skirmish_vp' &&
         this.activeAlliances.some((al) => al !== winAl && this.allianceVp[al] <= 0);
-      this.winReason = lostByVp ? 'victory_points' : 'hq_destroyed';
+      const lostByCohesion =
+        this.cohesionEnabled &&
+        this.activePlayerIds.some(
+          (pid) => this.getAlliance(pid) !== winAl && this.resources[pid].cohesion <= 0
+        );
+      this.winReason = lostByVp ? 'victory_points' : lostByCohesion ? 'cohesion_collapsed' : 'hq_destroyed';
       return;
     }
 

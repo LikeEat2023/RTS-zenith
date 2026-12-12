@@ -102,6 +102,7 @@ function buildDefaultLobby(roomCode: string, hostName: string, base?: Partial<On
     roomCode,
     mapId: base?.mapId ?? 'rift_pass_2p',
     gameMode: base?.gameMode ?? 'skirmish_vp',
+    cohesionEnabled: base?.cohesionEnabled ?? true,
     slots,
     connectedHumanSlots: [0],
     chatMessages: [],
@@ -441,9 +442,12 @@ export class PeerSession {
     }
 
     const humanSlots = [...this.lobby.connectedHumanSlots].sort((a, b) => a - b);
+    const seed = Math.floor(Math.random() * 0x7fffffff) + 1;
     const config: GameConfig = {
       playerFaction: this.lobby.slots[0].faction,
       gameMode: this.lobby.gameMode,
+      cohesionEnabled: this.lobby.cohesionEnabled,
+      seed,
       difficulty: topDiff,
       mapId: resolvedMap,
       players: this.lobby.slots.map((s) => ({ ...s })),

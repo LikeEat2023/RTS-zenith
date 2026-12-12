@@ -171,6 +171,24 @@ export const AIR_CONFIG = {
   },
 };
 
+
+// ======================== COHESIÓN DE EJÉRCITO Y RESCATE ========================
+export const COHESION_CONFIG = {
+  startingCohesion: 100,
+  lowThreshold: 30,
+  lowReinforceSpeedMult: 0.66, // 50% más lento reforzar (<30% cohesión)
+  lowMoraleDamageMult: 1.45,   // +45% daño a la moral (<30% cohesión)
+  downedChance: 0.5,           // 50% determinista de dejar herido crítico
+  bleedDuration: 45,           // 45s antes de desangrarse (pausado al cargar)
+  downedHp: 45,                // vida del herido si el enemigo intenta rematarlo
+  stasisShieldHp: 140,         // cúpula de estasis de la Guardia Humana Xiscar
+  carrySpeedMult: 0.6,         // -40% velocidad cargando herido
+  carryFireRateMult: 0.35,     // -65% potencia de fuego cargando herido
+  felswandAbandonPenalty: 15,  // -15% si un Felswand muere sin intento de rescate
+  celadoraMercyRadius: 24,     // radio de Fervor Fanático tras Tiro de Gracia Vesp
+  celadoraMercyDuration: 10,
+};
+
 export const FACTIONS: Record<FactionId, FactionInfo> = {
   felswand: {
     id: 'felswand',
@@ -809,6 +827,9 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
   // ======================== FELSWAND ========================
   felswand_zapadores: {
     id: 'felswand_zapadores',
+    cohesionCost: 5,
+    abandonedCohesionCost: 15,
+    canBeDowned: true,
     faction: 'felswand',
     name: 'Zapadores Felswand',
     shortName: 'Zapadores',
@@ -875,6 +896,9 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   felswand_fusileros: {
     id: 'felswand_fusileros',
+    cohesionCost: 5,
+    abandonedCohesionCost: 15,
+    canBeDowned: true,
     faction: 'felswand',
     name: 'Fusileros de Galería',
     shortName: 'Fusileros',
@@ -943,6 +967,9 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   felswand_guardias: {
     id: 'felswand_guardias',
+    cohesionCost: 10,
+    abandonedCohesionCost: 15,
+    canBeDowned: true,
     faction: 'felswand',
     name: 'Guardias de Acero',
     shortName: 'Guardias',
@@ -1009,6 +1036,9 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   felswand_mortero: {
     id: 'felswand_mortero',
+    cohesionCost: 5,
+    abandonedCohesionCost: 15,
+    canBeDowned: true,
     faction: 'felswand',
     name: 'Mortero Sísmico',
     shortName: 'Mortero',
@@ -1077,6 +1107,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   felswand_transporte: {
     id: 'felswand_transporte',
+    cohesionCost: 10,
+    canBeDowned: false,
     faction: 'felswand',
     name: 'Taladro de Transporte',
     shortName: 'Transporte',
@@ -1148,6 +1180,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   felswand_rompemuros: {
     id: 'felswand_rompemuros',
+    cohesionCost: 15,
+    canBeDowned: false,
     faction: 'felswand',
     name: 'Tanque Rompemuros',
     shortName: 'Rompemuros',
@@ -1218,6 +1252,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
   // ======================== VESP ========================
   vesp_zapadores: {
     id: 'vesp_zapadores',
+    cohesionCost: 2,
+    canBeDowned: true,
     faction: 'vesp',
     name: 'Zapadores Vesp',
     shortName: 'Zapadores',
@@ -1272,6 +1308,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   vesp_levas: {
     id: 'vesp_levas',
+    cohesionCost: 2,
+    canBeDowned: true,
     faction: 'vesp',
     name: 'Levas de la Corte',
     shortName: 'Levas',
@@ -1341,6 +1379,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   vesp_guardia: {
     id: 'vesp_guardia',
+    cohesionCost: 6,
+    canBeDowned: true,
     faction: 'vesp',
     name: 'Guardia de Élite',
     shortName: 'Élite',
@@ -1407,6 +1447,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   vesp_celadora: {
     id: 'vesp_celadora',
+    cohesionCost: 14,
+    canBeDowned: true,
     faction: 'vesp',
     name: 'Celadora Dinástica',
     shortName: 'Celadora',
@@ -1474,6 +1516,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   vesp_fumigador: {
     id: 'vesp_fumigador',
+    cohesionCost: 10,
+    canBeDowned: false,
     faction: 'vesp',
     name: 'Caminante Fumigador',
     shortName: 'Fumigador',
@@ -1539,6 +1583,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   vesp_hunter: {
     id: 'vesp_hunter',
+    cohesionCost: 14,
+    canBeDowned: false,
     faction: 'vesp',
     name: 'Hunter',
     shortName: 'Hunter',
@@ -1603,6 +1649,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   vesp_escarabajo: {
     id: 'vesp_escarabajo',
+    cohesionCost: 18,
+    canBeDowned: false,
     faction: 'vesp',
     name: 'Escarabajo de Mando',
     shortName: 'Escarabajo',
@@ -1672,6 +1720,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
   // ======================== XISCARS ========================
   xiscars_tecnicos: {
     id: 'xiscars_tecnicos',
+    cohesionCost: 6,
+    canBeDowned: true,
     faction: 'xiscars',
     name: 'Técnicos del Arca',
     shortName: 'Técnicos',
@@ -1725,6 +1775,9 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   xiscars_activos: {
     id: 'xiscars_activos',
+    cohesionCost: 0,
+    canBeDowned: false,
+    canGainVeterancy: false,
     faction: 'xiscars',
     name: 'Activos Lobotomizados',
     shortName: 'Activos',
@@ -1781,6 +1834,9 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   xiscars_guardia: {
     id: 'xiscars_guardia',
+    cohesionCost: 20,
+    canBeDowned: true,
+    hasStasisShield: true,
     faction: 'xiscars',
     name: 'Guardia Humana',
     shortName: 'Guardia',
@@ -1847,6 +1903,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   xiscars_uav: {
     id: 'xiscars_uav',
+    cohesionCost: 0,
+    canBeDowned: false,
     faction: 'xiscars',
     name: 'UAV Terrestre',
     shortName: 'UAV',
@@ -1901,6 +1959,8 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
 
   xiscars_automata: {
     id: 'xiscars_automata',
+    cohesionCost: 30,
+    canBeDowned: false,
     faction: 'xiscars',
     name: 'Autómata de Combate',
     shortName: 'Autómata',
