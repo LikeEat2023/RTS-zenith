@@ -106,6 +106,13 @@ export class TacticalAudio {
         this.tone(180, 45, 0.55, 'square', 0.11, 0.05);
         break;
       }
+      case 'kamikaze_blast': {
+        if (!visibleToPlayer && !isAlliedToLocal(ev.team)) return;
+        this.tone(120, 32, 0.52, 'sawtooth', 0.16);
+        this.tone(240, 58, 0.36, 'square', 0.1, 0.03);
+        this.tone(72, 24, 0.65, 'triangle', 0.14);
+        break;
+      }
       case 'building_completed': {
         if (ev.team === localPlayerId) {
           this.tone(392, 523, 0.18, 'triangle', 0.1);

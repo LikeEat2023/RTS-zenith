@@ -158,6 +158,11 @@ export class VFXManager {
         this.spawnDebrisBurst(ev.pos, 0x353b42, ev.kind === 'kamikaze' ? 6 : 16);
         break;
       }
+      case 'kamikaze_blast': {
+        if (!isVisibleToPlayer && !isAlliedToLocal(ev.team)) return;
+        this.spawnAreaExplosion(ev.pos, ev.radius);
+        break;
+      }
       case 'unit_downed': {
         if (!isVisibleToPlayer && !isAlliedToLocal(ev.team)) return;
         this.spawnExpandingRing(ev.pos, 4.0, ev.hasStasis ? 0x8beeff : 0xffb84d, 0.9);
@@ -642,6 +647,102 @@ export class VFXManager {
         mat.opacity = 1 - t;
       },
     });
+  }
+
+  private spawnAreaExplosion(pos: Vec2, radius: number): void {
+    const y = getTerrainHeight(pos.x, pos.z);
+    const root = new THREE.Group();
+    root.position.set(pos.x, y + 0.2, pos.z);
+
+    // 1. Bright incandescent flash core sphere
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xfff3b8,
+      transparent: true,
+      opacity: 0.98,
+    });
+    const core = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), coreMat);
+    core.position.y = 1.0;
+    root.add(core);
+
+    // 2. Expanding blast shockwave hemisphere matching the real AoE radius
+    const domeMat = new THREE.MeshBasicMaterial({
+      color: 0xff6b24,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), domeMat);
+    root.add(dome);
+
+    // 3. Multi-lobe billowing fireball & dark smoke plumes rising upward
+    const fireMat = new THREE.MeshBasicMaterial({
+      color: 0xff5a18,
+      transparent: true,
+      opacity: 0.88,
+    });
+    const smokeMat = new THREE.MeshStandardMaterial({
+      color: 0x2c2421,
+      roughness: 0.95,
+      flatShading: true,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const plumes: Array<{ mesh: THREE.Mesh; dirX: number; dirZ: number; rise: number; baseScale: number }> = [];
+    for (let i = 0; i < 6; i++) {
+      const ang = (i / 6) * Math.PI * 2;
+      const isSmoke = i % 2 === 1;
+      const m = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.85, 0),
+        isSmoke ? smokeMat : fireMat
+      );
+      root.add(m);
+      plumes.push({
+        mesh: m,
+        dirX: Math.cos(ang),
+        dirZ: Math.sin(ang),
+        rise: isSmoke ? 4.4 : 2.8,
+        baseScale: isSmoke ? 1.15 : 0.95,
+      });
+    }
+
+    this.group.add(root);
+    this.transients.push({
+      mesh: root,
+      age: 0,
+      maxAge: 0.95,
+      update: (t) => {
+        // Core flash expands fast then dissipates
+        const coreT = Math.min(1, t / 0.36);
+        core.scale.setScalar(0.8 + coreT * radius * 0.48);
+        coreMat.opacity = Math.max(0, (1 - coreT) * 0.98);
+        core.visible = coreT < 1;
+
+        // Shockwave dome expands cleanly to full AoE radius
+        const domeT = Math.min(1, t / 0.58);
+        const domeScale = 0.6 + Math.pow(domeT, 0.55) * (radius - 0.6);
+        dome.scale.set(domeScale, domeScale * 0.72, domeScale);
+        domeMat.opacity = Math.max(0, (1 - domeT) * 0.45);
+        dome.visible = domeT < 1;
+
+        // Fireball / smoke cloud lobes billow outward and upward
+        const ease = 1 - Math.pow(1 - t, 2);
+        for (const p of plumes) {
+          const spread = ease * radius * 0.42;
+          p.mesh.position.set(p.dirX * spread, 0.7 + ease * p.rise, p.dirZ * spread);
+          p.mesh.scale.setScalar(p.baseScale * (0.65 + ease * 1.45));
+          p.mesh.rotation.y += 0.04;
+        }
+        fireMat.opacity = Math.max(0, (1 - Math.min(1, t / 0.72)) * 0.88);
+        smokeMat.opacity = Math.max(0, (1 - Math.max(0, (t - 0.25) / 0.7)) * 0.78);
+      },
+    });
+
+    // Double ground shockwave rings & incandescent + ash debris chunks
+    this.spawnExpandingRing(pos, radius * 1.15, 0xff6e24, 0.7);
+    this.spawnExpandingRing(pos, radius * 0.82, 0xffe478, 0.48);
+    this.spawnDebrisBurst(pos, 0xff7b29, 10);
+    this.spawnDebrisBurst(pos, 0x3b3530, 10);
   }
 
   private spawnExpandingRing(pos: Vec2, maxRadius: number, color: number, duration: number): void {

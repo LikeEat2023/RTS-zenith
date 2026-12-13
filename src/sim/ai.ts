@@ -2,6 +2,7 @@ import {
   ECONOMY_CONFIG,
   getBuildingDef,
   getReinforceCost,
+  getSquadWeaponDef,
   getUnitDef,
   getUpgradeDef,
 } from './factions';
@@ -12,6 +13,7 @@ import {
   BuildingState,
   Difficulty,
   SquadState,
+  SquadWeaponId,
   TeamId,
   UpgradeId,
   Vec2,
@@ -127,6 +129,7 @@ export class SkirmishAI {
     this.manageBaseConstruction(sim);
     this.manageProduction(sim);
     this.manageResearch(sim);
+    this.manageSquadWeapons(sim);
     this.manageReinforcements(sim);
     this.manageAbilities(sim);
     this.manageSquadOrders(sim);
@@ -548,6 +551,16 @@ export class SkirmishAI {
     const arsenal = sim.getBuildingByKind(this.team, 'arsenal', true);
     if (!arsenal || arsenal.researchQueue.length > 0) return;
 
+    const fac = arsenal.faction;
+    const combatCount =
+      sim.squads.filter((s) => s.team === this.team && !getUnitDef(s.defId).canBuild).length +
+      sim.buildings
+        .filter((b) => b.team === this.team && b.hp > 0)
+        .reduce((acc, b) => acc + b.queue.filter((q) => !getUnitDef(q.unitDefId).canBuild).length, 0);
+    const minArmyForTech = fac === 'vesp' ? 3 : 2;
+    if (combatCount < minArmyForTech) return;
+    if (sim.getBuildingByKind(this.team, 'tier3', true) && this.countVehicles(sim) < 1) return;
+
     const enemyHasPillbox = sim.buildings.some(
       (b) => sim.isEnemy(this.team, b.team) && b.kind === 'pillbox' && b.hp > 0
     );
@@ -614,6 +627,66 @@ export class SkirmishAI {
       ) {
         sim.dispatch({ type: 'research_upgrade', team: this.team, upgradeId: upId });
         return;
+      }
+    }
+  }
+
+  private manageSquadWeapons(sim: GameSimulation): void {
+    const res = sim.resources[this.team];
+    const reserve = this.getResourceReserve(sim);
+    const enemyHasArmor =
+      sim.squads.some((s) => sim.isEnemy(this.team, s.team) && getUnitDef(s.defId).isArmored) ||
+      sim.buildings.some((b) => sim.isEnemy(this.team, b.team) && b.kind === 'pillbox' && b.hp > 0);
+
+    const tryEquip = (sq: SquadState, weaponId: SquadWeaponId): boolean => {
+      if (sq.equippedWeapon) return false;
+      const wDef = getSquadWeaponDef(weaponId);
+      if (wDef.requiredUpgrade && !sim.hasUpgrade(this.team, wDef.requiredUpgrade)) return false;
+      if (res.alloy < wDef.costAlloy + reserve.alloy || res.nacar < wDef.costNacar + reserve.nacar) {
+        return false;
+      }
+      return sim.dispatch({ type: 'equip_squad_weapon', team: this.team, squadId: sq.id, weaponId }).ok;
+    };
+
+    const mySquads = sim.squads.filter(
+      (s) =>
+        s.team === this.team &&
+        !s.underground &&
+        !s.isRetreating &&
+        s.embarkedInSquadId === null &&
+        s.soldiers.some((m) => m.alive)
+    );
+
+    const guardiasLmgCount = mySquads.filter(
+      (s) => s.equippedWeapon === 'fels_lmg' || s.equippedWeapon === 'vesp_lmg'
+    ).length;
+
+    for (const sq of mySquads) {
+      if (sq.equippedWeapon) continue;
+      if (sq.defId === 'felswand_zapadores') {
+        if (tryEquip(sq, 'fels_flamethrower')) return;
+      } else if (sq.defId === 'vesp_zapadores') {
+        if (tryEquip(sq, 'vesp_gas_launcher')) return;
+      } else if (sq.defId === 'vesp_levas') {
+        if (tryEquip(sq, 'vesp_assault_rifle')) return;
+      } else if (sq.defId === 'felswand_fusileros') {
+        if (enemyHasArmor && sim.hasUpgrade(this.team, 'fels_at_launchers')) {
+          if (tryEquip(sq, 'fels_at_launcher')) return;
+        } else if (tryEquip(sq, 'fels_smg')) {
+          return;
+        }
+      } else if (sq.defId === 'felswand_guardias') {
+        if (enemyHasArmor && sim.hasUpgrade(this.team, 'fels_at_launchers')) {
+          if (tryEquip(sq, 'fels_at_launcher')) return;
+        } else if (guardiasLmgCount < 1 && tryEquip(sq, 'fels_lmg')) {
+          return;
+        } else if (tryEquip(sq, 'fels_smg')) {
+          return;
+        }
+      } else if (sq.defId === 'vesp_guardia') {
+        if (!enemyHasArmor && guardiasLmgCount < 1 && tryEquip(sq, 'vesp_lmg')) {
+          return;
+        }
       }
     }
   }

@@ -239,4 +239,59 @@ describe('Cohesión de Ejército (Moral Global) y Sistema de Heridos / Rescate',
     expect(simA.downedUnits.length).toBe(simB.downedUnits.length);
     expect(computeSimHash(simA)).toBe(computeSimHash(simB));
   });
+
+  it('No remata heridos automáticamente (trampa táctica), pero finish_downed manual sí los remata y rescate conserva arma especial', () => {
+    const sim = makeSim('felswand', 'vesp', true, 5555);
+    const hq = sim.getHQ(0)!;
+    sim.resources[0].alloy = 200;
+    sim.upgrades[0].add('fels_extended_arms');
+
+    // Crear una escuadra de Fusileros con Subfusiles comprados y abatirla
+    let downedId = -1;
+    for (let k = 0; k < 12; k++) {
+      const sq = sim.spawnSquad(0, 'felswand_fusileros', { x: 140, z: 110 });
+      sim.dispatch({ type: 'equip_squad_weapon', team: 0, squadId: sq.id, weaponId: 'fels_smg' });
+      wipeSquad(sim, sq, false);
+      if (sim.downedUnits.length > 0) {
+        downedId = sim.downedUnits[sim.downedUnits.length - 1].id;
+        break;
+      }
+    }
+    expect(downedId).toBeGreaterThan(0);
+    const downed = sim.getDowned(downedId)!;
+    expect(downed.equippedWeapon).toBe('fels_smg');
+
+    // Poner una escuadra enemiga justo al lado sin orden finish_downed -> NO debe rematarlo automáticamente
+    const enemy = sim.spawnSquad(1, 'vesp_levas', { x: 144, z: 110 });
+    const hpBefore = downed.hp;
+    for (let i = 0; i < 20; i++) sim.step(SIM_DT);
+    expect(downed.hp).toBe(hpBefore);
+    expect(sim.getDowned(downedId)).toBeDefined();
+
+    // Rescate en base conserva el arma especial equipada!
+    const rescuer = sim.spawnSquad(0, 'felswand_zapadores', { x: 140, z: 111 });
+    sim.dispatch({ type: 'rescue_downed', team: 0, squadId: rescuer.id, downedId });
+    sim.step(SIM_DT);
+    rescuer.pos = { ...hq.pos };
+    sim.step(SIM_DT);
+    expect(sim.getDowned(downedId)).toBeUndefined();
+    const revived = sim.squads.find((s) => s.team === 0 && s.defId === 'felswand_fusileros' && s.equippedWeapon === 'fels_smg');
+    expect(revived).toBeDefined();
+
+    // Ahora probar orden manual finish_downed sobre un herido -> SÍ lo remata
+    let downedId2 = -1;
+    for (let k = 0; k < 12; k++) {
+      const sq = sim.spawnSquad(0, 'felswand_fusileros', { x: 140, z: 115 });
+      wipeSquad(sim, sq, false);
+      if (sim.downedUnits.length > 0) {
+        downedId2 = sim.downedUnits[sim.downedUnits.length - 1].id;
+        break;
+      }
+    }
+    expect(downedId2).toBeGreaterThan(0);
+    expect(sim.dispatch({ type: 'finish_downed', team: 1, squadIds: [enemy.id], downedId: downedId2 }).ok).toBe(true);
+    for (let i = 0; i < 40; i++) sim.step(SIM_DT);
+    expect(sim.getDowned(downedId2)).toBeUndefined();
+  });
 });
+

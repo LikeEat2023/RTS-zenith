@@ -4,6 +4,8 @@ import {
   FactionId,
   FactionInfo,
   RangeBand,
+  SquadWeaponDefinition,
+  SquadWeaponId,
   UnitDefinition,
   UpgradeDefinition,
   UpgradeId,
@@ -97,7 +99,7 @@ export const AIR_CONFIG = {
     vtol_transport: { hp: 380, armor: 22, speed: 38, hitRadius: 4.5, altitude: 14 },
     vtol_uav: { hp: 340, armor: 22, speed: 38, hitRadius: 4.5, altitude: 14 },
     vtol_cas: { hp: 300, armor: 18, speed: 52, hitRadius: 4.0, altitude: 18 },
-    kamikaze: { hp: 14, armor: 0, speed: 54, hitRadius: 1.6, altitude: 6 },
+    kamikaze: { hp: 42, armor: 0, speed: 54, hitRadius: 1.6, altitude: 6 },
   },
   // Las armas pequeñas (sin canDamageArmor) hacen solo esta fracción del daño a aeronaves.
   smallArmsFactor: 0.55,
@@ -685,7 +687,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeDefinition> = {
     faction: 'felswand',
     name: 'Ingenieros Lanzallamas',
     shortName: 'Lanzallamas',
-    description: 'Equipa lanzallamas a tus Zapadores Felswand: devastadores a corta distancia (≤25m) e ignoran cobertura.',
+    description: 'Desbloquea la compra de Lanzallamas en cada escuadra de Zapadores (50A 10N): devastadores a corta distancia (≤25m) e ignoran cobertura.',
     costReq: 60,
     costAlloy: 25,
     costNacar: 10,
@@ -707,7 +709,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeDefinition> = {
     faction: 'felswand',
     name: 'Armamento Extendido',
     shortName: 'Subfusiles',
-    description: 'Equipa subfusiles y escopetas de asalto a Fusileros y Guardias (+30% daño a corta distancia ≤25m).',
+    description: 'Desbloquea la compra de Subfusiles/Escopetas en cada escuadra de Fusileros o Guardias (40A): +30% daño a corta distancia (≤25m).',
     costReq: 90,
     costAlloy: 35,
     costNacar: 0,
@@ -729,7 +731,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeDefinition> = {
     faction: 'felswand',
     name: 'Lanzagranadas Antitanque',
     shortName: 'Antitanque',
-    description: 'Equipa cargas huecas antitanque en Fusileros y Guardias para perforar y destruir vehículos blindados.',
+    description: 'Desbloquea la compra de Lanzagranadas AT en cada escuadra de Fusileros o Guardias (100A 15N) para perforar blindaje pesado.',
     costReq: 105,
     costAlloy: 45,
     costNacar: 25,
@@ -742,7 +744,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeDefinition> = {
     faction: 'vesp',
     name: 'Lanzadores de Gas',
     shortName: 'Lanza-Gas',
-    description: 'Equipa proyectores químicos a tus Zapadores Vesp: dejan nubes de gas tóxico que dañan enemigos (inofensivo a aliados).',
+    description: 'Desbloquea la compra de Lanzadores de Gas en cada escuadra de Zapadores (50A 10N): dejan nubes tóxicas que dañan enemigos.',
     costReq: 60,
     costAlloy: 25,
     costNacar: 10,
@@ -753,7 +755,7 @@ export const UPGRADES: Record<UpgradeId, UpgradeDefinition> = {
     faction: 'vesp',
     name: 'Fusiles de Asalto',
     shortName: 'Fusiles Asalto',
-    description: 'Mejora a todas tus Levas con rifles de asalto (+35% efectividad a media distancia y +40% a larga distancia).',
+    description: 'Desbloquea la compra de Fusiles de Asalto en cada escuadra de Levas (40A): +35% efectividad a media distancia y +40% a larga.',
     costReq: 90,
     costAlloy: 35,
     costNacar: 0,
@@ -820,6 +822,95 @@ export const UPGRADES: Record<UpgradeId, UpgradeDefinition> = {
 
 export function getUpgradeDef(id: UpgradeId): UpgradeDefinition {
   return UPGRADES[id];
+}
+
+// ======================== PER-SQUAD SPECIAL WEAPONS ========================
+export const SQUAD_WEAPONS: Record<SquadWeaponId, SquadWeaponDefinition> = {
+  fels_flamethrower: {
+    id: 'fels_flamethrower',
+    faction: 'felswand',
+    name: 'Lanzallamas de Galería',
+    shortName: 'Lanzallamas',
+    description: 'Equipa lanzallamas a esta escuadra de Zapadores: devastador a corta distancia e ignora cobertura.',
+    unitIds: ['felswand_zapadores'],
+    requiredUpgrade: 'fels_flamethrowers',
+    costAlloy: 50,
+    costNacar: 10,
+  },
+  fels_smg: {
+    id: 'fels_smg',
+    faction: 'felswand',
+    name: 'Escopetas / Subfusiles',
+    shortName: 'Subfusiles',
+    description: 'Equipa subfusiles y escopetas de asalto a esta escuadra (+30% daño a corta distancia ≤25m).',
+    unitIds: ['felswand_fusileros', 'felswand_guardias'],
+    requiredUpgrade: 'fels_extended_arms',
+    costAlloy: 40,
+    costNacar: 0,
+  },
+  fels_at_launcher: {
+    id: 'fels_at_launcher',
+    faction: 'felswand',
+    name: 'Lanzagranadas Antitanque',
+    shortName: 'Lanzagr. AT',
+    description: 'Equipa cargas huecas antitanque en esta escuadra para perforar y destruir vehículos blindados.',
+    unitIds: ['felswand_fusileros', 'felswand_guardias'],
+    requiredUpgrade: 'fels_at_launchers',
+    costAlloy: 100,
+    costNacar: 15,
+  },
+  fels_lmg: {
+    id: 'fels_lmg',
+    faction: 'felswand',
+    name: 'Ametralladora Ligera',
+    shortName: 'MG Ligera',
+    description: 'Ametralladora ligera que suprime infantería enemiga. Solo dispara cuando la escuadra está quieta.',
+    unitIds: ['felswand_guardias'],
+    costAlloy: 60,
+    costNacar: 0,
+    isLmg: true,
+  },
+  vesp_gas_launcher: {
+    id: 'vesp_gas_launcher',
+    faction: 'vesp',
+    name: 'Lanzador de Gas Químico',
+    shortName: 'Lanza-Gas',
+    description: 'Equipa proyector químico a esta escuadra de Zapadores: deja nubes tóxicas que dañan enemigos.',
+    unitIds: ['vesp_zapadores'],
+    requiredUpgrade: 'vesp_gas_launchers',
+    costAlloy: 50,
+    costNacar: 10,
+  },
+  vesp_assault_rifle: {
+    id: 'vesp_assault_rifle',
+    faction: 'vesp',
+    name: 'Fusiles de Asalto',
+    shortName: 'Fusil Asalto',
+    description: 'Equipa rifles de asalto a esta escuadra de Levas (+35% a media distancia y +40% a larga).',
+    unitIds: ['vesp_levas'],
+    requiredUpgrade: 'vesp_assault_rifles',
+    costAlloy: 40,
+    costNacar: 0,
+  },
+  vesp_lmg: {
+    id: 'vesp_lmg',
+    faction: 'vesp',
+    name: 'Ametralladora Ligera',
+    shortName: 'MG Ligera',
+    description: 'Ametralladora ligera de aguijones que suprime infantería enemiga. Solo dispara cuando la escuadra está quieta.',
+    unitIds: ['vesp_guardia'],
+    costAlloy: 60,
+    costNacar: 0,
+    isLmg: true,
+  },
+};
+
+export function getSquadWeaponDef(id: SquadWeaponId): SquadWeaponDefinition {
+  return SQUAD_WEAPONS[id];
+}
+
+export function getSquadWeaponsForUnit(defId: string): SquadWeaponDefinition[] {
+  return Object.values(SQUAD_WEAPONS).filter((w) => w.unitIds.includes(defId));
 }
 
 // ======================== UNITS (13 TOTAL) ========================
@@ -976,7 +1067,7 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
     role: 'heavy_infantry',
     producedAt: 'tier2',
     description:
-      'Élite acorazada de F2. Devastadores a corta distancia (≤25m) con escopetas pesadas y palas-hacha; ganan armas AT en Arsenal.',
+      'Élite acorazada de F2. Devastadores a corta distancia (≤25m) con escopetas pesadas y palas-hacha; equipables con MG Ligera (60A, estacionaria), Subfusiles o AT.',
     modelId: 'felswand_guard',
     squadSize: 3,
     costReq: 165,
@@ -1032,6 +1123,7 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
       radius: 0,
       duration: 10,
     },
+    passiveNote: 'Equipable por escuadra con MG Ligera (60A, suprime quieta), Subfusiles (40A) o Lanzagranadas AT (100A 15N).',
   },
 
   felswand_mortero: {
@@ -1387,7 +1479,7 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
     role: 'heavy_infantry',
     producedAt: 'tier2',
     description:
-      'Tiradores selectos F2 con rifles antitanque letales a larga (40–70m) y media distancia contra vehículos blindados e infantería.',
+      'Tiradores selectos F2 con rifles antitanque letales a larga (40–70m) y media distancia contra vehículos e infantería; equipables con MG Ligera (60A, estacionaria).',
     modelId: 'vesp_elite',
     squadSize: 3,
     costReq: 150,
@@ -1443,6 +1535,7 @@ export const UNIT_DEFINITIONS: Record<string, UnitDefinition> = {
       radius: 3.2,
       duration: 8,
     },
+    passiveNote: 'Equipable por escuadra con Ametralladora Ligera (60A): suprime infantería enemiga (solo quieta).',
   },
 
   vesp_celadora: {

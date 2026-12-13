@@ -429,7 +429,7 @@ describe('Zenith RTS v1.0 — Arsenal y Vehículos Insignia Felswand', () => {
     ).toBe(false);
     expect(sim.getEffectiveWeapon(fus).canDamageArmor).toBe(false);
 
-    // Investigar todas las mejoras del Arsenal Felswand
+    // Investigar todas las mejoras del Arsenal Felswand (desbloquean compra manual, NO equipan gratis!)
     const baseShort = sim.getEffectiveWeapon(fus).rangeProfile.short;
     const baseMed = sim.getEffectiveWeapon(fus).rangeProfile.medium;
     sim.upgrades[0].add('fels_flamethrowers');
@@ -438,16 +438,35 @@ describe('Zenith RTS v1.0 — Arsenal y Vehículos Insignia Felswand', () => {
     sim.upgrades[0].add('fels_concussion_grenades');
     sim.upgrades[0].add('fels_at_launchers');
 
-    // Zapadores pasan a Lanzallamas (flame, ignoresCover)
+    // Sin comprar el arma en la escuadra, Zapadores y Fusileros conservan su arma base (solo Visores es pasiva)
+    expect(sim.getEffectiveWeapon(zaps).damageType).toBe('kinetic');
+    expect(sim.getEffectiveWeapon(fus).canDamageArmor).toBe(false);
+
+    // Comprar Lanzallamas en Zapadores (50A 10N) y Subfusiles en Fusileros (40A) y probar AT (100A 15N)
+    sim.resources[0].alloy = 300;
+    sim.resources[0].nacar = 50;
+    expect(sim.dispatch({ type: 'equip_squad_weapon', team: 0, squadId: zaps.id, weaponId: 'fels_flamethrower' }).ok).toBe(true);
+    expect(sim.resources[0].alloy).toBe(250);
+    expect(sim.resources[0].nacar).toBe(40);
     const zapWep = sim.getEffectiveWeapon(zaps);
     expect(zapWep.damageType).toBe('flame');
     expect(zapWep.ignoresCover).toBe(true);
 
-    // Fusileros reciben +30% corto, +25% medio, canDamageArmor y Granadas desbloqueadas!
-    const fusWep = sim.getEffectiveWeapon(fus);
-    expect(fusWep.rangeProfile.short).toBeCloseTo(baseShort * 1.3, 2);
-    expect(fusWep.rangeProfile.medium).toBeCloseTo(baseMed * 1.25, 2);
-    expect(fusWep.canDamageArmor).toBe(true);
+    // Fusileros compran Subfusiles (40A) -> +30% corto y +25% medio (visores)
+    expect(sim.dispatch({ type: 'equip_squad_weapon', team: 0, squadId: fus.id, weaponId: 'fels_smg' }).ok).toBe(true);
+    expect(sim.resources[0].alloy).toBe(210);
+    const fusSmgWep = sim.getEffectiveWeapon(fus);
+    expect(fusSmgWep.rangeProfile.short).toBeCloseTo(baseShort * 1.3, 2);
+    expect(fusSmgWep.rangeProfile.medium).toBeCloseTo(baseMed * 1.25, 2);
+    expect(fusSmgWep.canDamageArmor).toBe(false);
+
+    // Otra escuadra de Fusileros compra Lanzagranadas AT (100A 15N) -> solo esa escuadra gana AT
+    const fus2 = sim.spawnSquad(0, 'felswand_fusileros', { x: 52, z: 112 });
+    expect(sim.dispatch({ type: 'equip_squad_weapon', team: 0, squadId: fus2.id, weaponId: 'fels_at_launcher' }).ok).toBe(true);
+    expect(sim.resources[0].alloy).toBe(110);
+    expect(sim.resources[0].nacar).toBe(25);
+    expect(sim.getEffectiveWeapon(fus2).canDamageArmor).toBe(true);
+    expect(sim.getEffectiveWeapon(fus).canDamageArmor).toBe(false);
     expect(
       sim.dispatch({ type: 'use_ability', team: 0, squadId: fus.id, targetPos: { x: 58, z: 110 } }).ok
     ).toBe(true);
@@ -1042,8 +1061,13 @@ describe('Zenith RTS v1.0 — Estrés Headless, IA Estratégica y Ametralladoras
     pb2.built = true;
     pb2.hp = pb2.maxHp;
 
-    // Colocar Fusileros AT al Norte-Este (fuera del cono) y que la conozcan por niebla
+    // Colocar Fusileros AT (equipados manualmente) al Norte-Este (fuera del cono) y que la conozcan por niebla
     const atSquad = simFlank.spawnSquad(1, 'felswand_fusileros', { x: 158, z: 68 });
+    simFlank.resources[1].alloy = 200;
+    simFlank.resources[1].nacar = 50;
+    expect(
+      simFlank.dispatch({ type: 'equip_squad_weapon', team: 1, squadId: atSquad.id, weaponId: 'fels_at_launcher' }).ok
+    ).toBe(true);
     simFlank.step(SIM_DT);
     advanceSeconds(simFlank, 1.4, [aiFels]);
 
@@ -1525,4 +1549,151 @@ describe('Xiscars — Fase 1 (Activos, Guardia Humana, Autómata)', () => {
     expect(guards).toBe(true);
     expect(bot).toBe(true);
   }, 60000);
+});
+
+describe('Armas especiales por escuadra, MG Ligera estacionaria y Dron Kamikaze 3x', () => {
+  it('Compra manual por escuadra valida Arsenal, costos exactos (40A / 50A+10N / 60A / 100A+15N) y no auto-equipa', () => {
+    const simVesp = new GameSimulation({
+      playerFaction: 'vesp',
+      gameMode: 'skirmish_vp',
+      difficulty: 'normal',
+    });
+    const zaps = simVesp.squads.find((s) => s.team === 0 && s.defId === 'vesp_zapadores')!;
+    const levas1 = simVesp.squads.find((s) => s.team === 0 && s.defId === 'vesp_levas')!;
+    const levas2 = simVesp.spawnSquad(0, 'vesp_levas', { x: 50, z: 110 });
+    simVesp.resources[0].alloy = 250;
+    simVesp.resources[0].nacar = 40;
+
+    // Sin investigar Arsenal, no permite equipar Lanzador de Gas ni Fusil de Asalto
+    expect(
+      simVesp.dispatch({ type: 'equip_squad_weapon', team: 0, squadId: zaps.id, weaponId: 'vesp_gas_launcher' }).ok
+    ).toBe(false);
+    expect(
+      simVesp.dispatch({ type: 'equip_squad_weapon', team: 0, squadId: levas1.id, weaponId: 'vesp_assault_rifle' }).ok
+    ).toBe(false);
+
+    simVesp.upgrades[0].add('vesp_gas_launchers');
+    simVesp.upgrades[0].add('vesp_assault_rifles');
+    expect(simVesp.getEffectiveWeapon(levas1).name).not.toContain('Asalto');
+
+    // Zapadores Vesp: 50A 10N
+    expect(
+      simVesp.dispatch({ type: 'equip_squad_weapon', team: 0, squadId: zaps.id, weaponId: 'vesp_gas_launcher' }).ok
+    ).toBe(true);
+    expect(simVesp.resources[0].alloy).toBe(200);
+    expect(simVesp.resources[0].nacar).toBe(30);
+    expect(simVesp.getEffectiveWeapon(zaps).spawnsMiniGas).toBe(true);
+
+    // Levas 1: 40A (Levas 2 sigue con rifle base)
+    expect(
+      simVesp.dispatch({ type: 'equip_squad_weapon', team: 0, squadId: levas1.id, weaponId: 'vesp_assault_rifle' }).ok
+    ).toBe(true);
+    expect(simVesp.resources[0].alloy).toBe(160);
+    expect(simVesp.getEffectiveWeapon(levas1).rangeProfile.long).toBeGreaterThan(
+      simVesp.getEffectiveWeapon(levas2).rangeProfile.long
+    );
+  });
+
+  it('MG Ligera en Guardias Felswand y Guardia de Élite Vesp (60A) solo dispara quieta y suprime infantería', () => {
+    const sim = new GameSimulation({
+      playerFaction: 'felswand',
+      gameMode: 'annihilation',
+      difficulty: 'normal',
+    });
+    sim.squads = [];
+    sim.resources[0].alloy = 120;
+    const guard = sim.spawnSquad(0, 'felswand_guardias', { x: 110, z: 110 });
+    const enemy = sim.spawnSquad(1, 'vesp_levas', { x: 140, z: 110 });
+
+    expect(
+      sim.dispatch({ type: 'equip_squad_weapon', team: 0, squadId: guard.id, weaponId: 'fels_lmg' }).ok
+    ).toBe(true);
+    expect(sim.resources[0].alloy).toBe(60);
+    const wep = sim.getEffectiveWeapon(guard);
+    expect(wep.requiresStationary).toBe(true);
+    expect(wep.suppresses).toBe(true);
+
+    // En movimiento: no dispara proyectiles de MG
+    sim.dispatch({ type: 'move', team: 0, squadIds: [guard.id], targetPos: { x: 110, z: 140 } });
+    sim.step(SIM_DT);
+    expect(guard.isMoving).toBe(true);
+    const shotsWhileMoving = sim.projectiles.filter((p) => p.attackerSquadId === guard.id).length;
+    expect(shotsWhileMoving).toBe(0);
+
+    // Al detenerse: dispara y suprime a la infantería enemiga
+    sim.dispatch({ type: 'stop', team: 0, squadIds: [guard.id] });
+    for (const s of guard.soldiers) s.attackCooldown = 0;
+    advanceSeconds(sim, 1.2);
+    expect(enemy.status.suppressedTimer).toBeGreaterThan(0);
+
+    // Verificar también vesp_lmg en Guardia de Élite Vesp (60A)
+    sim.resources[1].alloy = 60;
+    const vGuard = sim.spawnSquad(1, 'vesp_guardia', { x: 145, z: 110 });
+    expect(
+      sim.dispatch({ type: 'equip_squad_weapon', team: 1, squadId: vGuard.id, weaponId: 'vesp_lmg' }).ok
+    ).toBe(true);
+    expect(sim.resources[1].alloy).toBe(0);
+    expect(sim.getEffectiveWeapon(vGuard).requiresStationary).toBe(true);
+    expect(sim.getEffectiveWeapon(vGuard).suppresses).toBe(true);
+  });
+
+  it('Dron Kamikaze Xiscar tiene 3x vida (42 HP) y emite kamikaze_blast en área al impactar', () => {
+    const sim = new GameSimulation({
+      playerFaction: 'xiscars',
+      gameMode: 'annihilation',
+      difficulty: 'normal',
+    });
+    sim.resources[0].req = 500;
+    sim.resources[0].alloy = 200;
+    sim.resources[0].nacar = 100;
+    const tech = sim.squads.find((s) => s.team === 0 && s.defId === 'xiscars_tecnicos')!;
+    const hq = sim.getHQ(0)!;
+    sim.dispatch({
+      type: 'build_structure',
+      team: 0,
+      squadId: tech.id,
+      kind: 'arsenal',
+      targetPos: { x: hq.pos.x + 14, z: hq.pos.z - 14 },
+    });
+    const ars = sim.buildings.find((b) => b.team === 0 && b.kind === 'arsenal')!;
+    ars.built = true;
+    ars.buildProgress = 1;
+    ars.hp = ars.maxHp;
+    tech.order = { type: 'idle' };
+
+    sim.dispatch({
+      type: 'build_structure',
+      team: 0,
+      squadId: tech.id,
+      kind: 'tier2',
+      targetPos: { x: hq.pos.x + 14, z: hq.pos.z + 14 },
+    });
+    const t2 = sim.buildings.find((b) => b.team === 0 && b.kind === 'tier2')!;
+    t2.built = true;
+    t2.buildProgress = 1;
+    t2.hp = t2.maxHp;
+
+    const target = sim.spawnSquad(1, 'vesp_levas', { x: 80, z: 110 });
+    expect(
+      sim.dispatch({ type: 'launch_kamikaze', team: 0, targetPos: target.pos, targetSquadId: target.id }).ok
+    ).toBe(true);
+
+    const drone = sim.airUnits.find((a) => a.kind === 'kamikaze')!;
+    expect(drone).toBeDefined();
+    expect(drone.hp).toBe(42);
+    expect(drone.maxHp).toBe(42);
+
+    let sawBlast = false;
+    for (let i = 0; i < 60; i++) {
+      sim.step(SIM_DT);
+      const events = sim.consumeEvents();
+      const blast = events.find((e) => e.type === 'kamikaze_blast');
+      if (blast && blast.type === 'kamikaze_blast') {
+        expect(blast.radius).toBeCloseTo(6.5, 1);
+        sawBlast = true;
+        break;
+      }
+    }
+    expect(sawBlast).toBe(true);
+  });
 });

@@ -11,6 +11,8 @@ import {
   VETERANCY_TIERS,
   getBuildingDef,
   getReinforceCost,
+  getSquadWeaponDef,
+  getSquadWeaponsForUnit,
   getUnitDef,
   getUpgradeDef,
 } from '../sim/factions';
@@ -33,6 +35,7 @@ import {
   RangeBand,
   SlotControllerType,
   SquadState,
+  SquadWeaponId,
   TeamId,
   UpgradeId,
   Vec2,
@@ -108,6 +111,21 @@ const ICONS = {
   shield: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l8 3.2v6.3c0 5.1-3.4 8.6-8 10.5-4.6-1.9-8-5.4-8-10.5V5.2L12 2z"/></svg>`,
   upgrade: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polygon points="12 2 15 8.5 22 9.5 17 14 18.2 21 12 17.7 5.8 21 7 14 2 9.5 9 8.5 12 2"/></svg>`,
 };
+
+function squadWeaponIcon(id: SquadWeaponId): string {
+  switch (id) {
+    case 'fels_flamethrower':
+    case 'vesp_gas_launcher':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3c2 3 5 5.2 5 9a5 5 0 0 1-10 0c0-2.1 1-4 2.2-5.5C10 8 11 8.5 12 3z"/></svg>`;
+    case 'fels_at_launcher':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><line x1="3" y1="15" x2="19" y2="7"/><polygon points="18 5 22 6 19 9"/><line x1="5" y1="18" x2="10" y2="15"/></svg>`;
+    case 'fels_lmg':
+    case 'vesp_lmg':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="3" y="9" width="12" height="4" rx="1"/><line x1="15" y1="11" x2="22" y2="11"/><line x1="11" y1="13" x2="8" y2="19"/><line x1="14" y1="13" x2="17" y2="19"/></svg>`;
+    default:
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><line x1="3" y1="14" x2="21" y2="8"/><line x1="8" y1="12.5" x2="10" y2="18"/><line x1="14" y1="10.5" x2="15.5" y2="14"/></svg>`;
+  }
+}
 
 const RANGE_BAND_LABEL: Record<RangeBand, string> = {
   short: 'Corta (≤25m)',
@@ -1546,7 +1564,7 @@ export class GameHUD {
     // Delegated clicks & hover tips: Command / Build / Production / Arsenal Grid
     this.els.cmdGrid?.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(
-        '[data-action], [data-train], [data-cancel-q], [data-build], [data-upgrade]'
+        '[data-action], [data-train], [data-cancel-q], [data-build], [data-upgrade], [data-equip-wep]'
       );
       if (!btn || btn.disabled || !this.activeSim || !this.activeController || !this.activeAudio) return;
       this.activeAudio.unlock();
@@ -1606,6 +1624,29 @@ export class GameHUD {
           this.pushToast(res.reason, 'warning');
         } else {
           this.activeAudio.playClick(680);
+        }
+      } else if (btn.dataset.equipWep) {
+        const weaponId = btn.dataset.equipWep as SquadWeaponId;
+        const wDef = getSquadWeaponDef(weaponId);
+        const candidates = this.activeController
+          .getSelectedSquads()
+          .filter((s) => wDef.unitIds.includes(s.defId) && s.equippedWeapon !== weaponId);
+        let anyOk = false;
+        let lastReason = '';
+        for (const sq of candidates) {
+          const res = this.dispatchCmd({
+            type: 'equip_squad_weapon',
+            team: this.activeSim.localPlayerId,
+            squadId: sq.id,
+            weaponId,
+          });
+          if (res.ok) anyOk = true;
+          else if (res.reason) lastReason = res.reason;
+        }
+        if (anyOk) {
+          this.activeAudio.playClick(700);
+        } else if (lastReason) {
+          this.pushToast(lastReason, 'warning');
         }
       } else if (btn.dataset.cancelQ) {
         const bldgId = btn.dataset.bldgId ? Number(btn.dataset.bldgId) : undefined;
@@ -2106,7 +2147,7 @@ export class GameHUD {
       const hpMax = Math.max(1, sq.soldiers.reduce((a, s) => a + s.maxHp, 0));
       const moralePct = Math.round((sq.morale / sq.moraleMax) * 100);
       const grp = groupMap.get(sq.id);
-      const key = `1:${sq.id}:${Math.ceil(hpNow)}:${living.length}/${sq.soldiers.length}:${moralePct}:${sq.moraleState}:${sq.coverLevel}:${sq.isRetreating ? 1 : 0}:${sq.status.suppressedTimer > 0 ? 1 : 0}:${sq.isConstructing ? 1 : 0}:${grp ?? 0}:${sq.kills}:${sq.reinforceQueue}:${sq.vetLevel}:${Math.floor(sq.xp / 10)}:${sq.cargoSquadIds.length}:${effWeapon.name}:${effWeapon.canDamageArmor ? 1 : 0}`;
+      const key = `1:${sq.id}:${Math.ceil(hpNow)}:${living.length}/${sq.soldiers.length}:${moralePct}:${sq.moraleState}:${sq.coverLevel}:${sq.isRetreating ? 1 : 0}:${sq.status.suppressedTimer > 0 ? 1 : 0}:${sq.isConstructing ? 1 : 0}:${grp ?? 0}:${sq.kills}:${sq.reinforceQueue}:${sq.vetLevel}:${Math.floor(sq.xp / 10)}:${sq.cargoSquadIds.length}:${sq.equippedWeapon ?? ''}:${effWeapon.name}:${effWeapon.canDamageArmor ? 1 : 0}`;
       if (key === this.lastInspectorKey) return;
       this.lastInspectorKey = key;
 
@@ -2137,11 +2178,11 @@ export class GameHUD {
         })
         .join('');
 
+      const eqTag = sq.equippedWeapon ? ` · 🔫 ${getSquadWeaponDef(sq.equippedWeapon).shortName}` : '';
+      const lmgTag = effWeapon.requiresStationary ? ' (Quieta)' : '';
       const extraTag = def.transportCapacity
         ? ` · Carga ${sq.cargoSquadIds.length}/${def.transportCapacity}`
-        : effWeapon.canDamageArmor
-          ? ' · ⚡AT'
-          : '';
+        : `${eqTag}${lmgTag}${effWeapon.canDamageArmor ? ' · ⚡AT' : ''}`;
 
       el.innerHTML = `
         <div class="coh-unit-card">
@@ -2503,13 +2544,15 @@ export class GameHUD {
         </button>`;
     }
 
+    const squadWeapons = getSquadWeaponsForUnit(primary.defId);
     const hasArsenalBuilt = Boolean(sim.getBuildingByKind(me, 'arsenal', true));
     const hasTier2Built = Boolean(sim.getBuildingByKind(me, 'tier2', true));
     const builtFlags = hasBuilder
       ? `${hasArsenalBuilt ? 1 : 0}${hasTier2Built ? 1 : 0}${sim.getBuildingByKind(me, 'tier2') ? 1 : 0}${sim.getBuildingByKind(me, 'tier3') ? 1 : 0}${sim.getBuildingByKind(me, 'arsenal') ? 1 : 0}${sim.buildings.filter((b) => b.team === me && b.kind === 'pillbox' && b.hp > 0).length}`
       : '';
+    const wepStateKey = `${primary.equippedWeapon ?? ''}:${Array.from(sim.upgrades[me]).join(',')}`;
 
-    const key = `unit:${primary.id}:${def.id}:${primary.vetLevel}:${abLocked ? 1 : 0}:${cdSec}:${tmKey}:${allRetreating ? 1 : 0}:${primary.underground ? 1 : 0}:${primary.digging ? 1 : 0}:${Math.floor(r0.req / 5)}:${Math.floor(r0.alloy / 5)}:${Math.floor(r0.nacar / 5)}:${slot6Key}:${hasBuilder ? 1 : 0}:${builtFlags}`;
+    const key = `unit:${primary.id}:${def.id}:${primary.vetLevel}:${abLocked ? 1 : 0}:${cdSec}:${tmKey}:${allRetreating ? 1 : 0}:${primary.underground ? 1 : 0}:${primary.digging ? 1 : 0}:${Math.floor(r0.req / 5)}:${Math.floor(r0.alloy / 5)}:${Math.floor(r0.nacar / 5)}:${slot6Key}:${hasBuilder ? 1 : 0}:${builtFlags}:${wepStateKey}`;
 
     if (key !== this.lastCmdKey) {
       this.lastCmdKey = key;
@@ -2570,6 +2613,28 @@ export class GameHUD {
           </button>`;
       }
 
+      const weaponTiles = squadWeapons.map((w) => {
+        const matchingSelected = selected.filter((s) => w.unitIds.includes(s.defId));
+        const allEquipped = matchingSelected.length > 0 && matchingSelected.every((s) => s.equippedWeapon === w.id);
+        const upLocked = Boolean(w.requiredUpgrade && !sim.hasUpgrade(me, w.requiredUpgrade));
+        const affordable = r0.alloy >= w.costAlloy && r0.nacar >= w.costNacar;
+        const costStr = formatCost(0, w.costAlloy, w.costNacar);
+        const reqUpName = w.requiredUpgrade ? getUpgradeDef(w.requiredUpgrade).name : '';
+        const tip = allEquipped
+          ? `${w.name}: YA EQUIPADA en esta escuadra.`
+          : upLocked
+            ? `${w.name} (${costStr}) — Requiere investigar "${reqUpName}" en el Arsenal [F4]. ${w.description}`
+            : `Equipar ${w.name} (${costStr}): ${w.description}`;
+        const stateCls = allEquipped ? 'equipped' : upLocked ? 'locked' : affordable ? '' : 'unaffordable';
+        return `
+          <button class="coh-tile squad-wep ${stateCls}" data-equip-wep="${w.id}" ${allEquipped || upLocked || allRetreating ? 'disabled' : ''} data-tip="${tip.replace(/"/g, '&quot;')}">
+            ${allEquipped ? '<span class="tile-done">✓</span>' : upLocked ? '<span class="tile-lock">ARSENAL</span>' : ''}
+            <span class="tile-ic">${squadWeaponIcon(w.id)}</span>
+            <span class="tile-label">${w.shortName}</span>
+            <span class="tile-cost">${allEquipped ? 'EQUIPADA' : costStr}</span>
+          </button>`;
+      });
+
       if (hasBuilder) {
         const fac = sim.getTeamFaction(me);
         const wireAffordable = r0.req >= ECONOMY_CONFIG.wireCostReq;
@@ -2628,8 +2693,33 @@ export class GameHUD {
           })
           .join('');
 
+        const wepRow =
+          weaponTiles.length > 0
+            ? weaponTiles.join('') +
+              Array.from({ length: Math.max(0, 4 - weaponTiles.length) }, () => `<div class="coh-tile empty"></div>`).join('')
+            : '';
+
         grid.innerHTML =
-          stopTile + amoveTile + meleeTile + retreatTile + abilitySlot + slot6Html + wireTile + cutTile + buildRow;
+          stopTile + amoveTile + meleeTile + retreatTile + abilitySlot + slot6Html + wireTile + cutTile + buildRow + wepRow;
+      } else if (weaponTiles.length > 0 && weaponTiles.length <= 2) {
+        const pad = Array.from({ length: 2 - weaponTiles.length }, () => `<div class="coh-tile empty"></div>`).join('');
+        grid.innerHTML =
+          stopTile + amoveTile + meleeTile + retreatTile + abilitySlot + slot6Html + weaponTiles.join('') + pad;
+      } else if (weaponTiles.length > 2) {
+        const padRow3 = Array.from(
+          { length: Math.max(0, 4 - (weaponTiles.length % 4 || 4)) },
+          () => `<div class="coh-tile empty"></div>`
+        ).join('');
+        grid.innerHTML =
+          stopTile +
+          amoveTile +
+          meleeTile +
+          retreatTile +
+          abilitySlot +
+          slot6Html +
+          `<div class="coh-tile empty"></div><div class="coh-tile empty"></div>` +
+          weaponTiles.join('') +
+          padRow3;
       } else {
         grid.innerHTML =
           stopTile +

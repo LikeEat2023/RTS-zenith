@@ -10,6 +10,14 @@ function fnvMix(h: number, v: number): number {
   return hash >>> 0;
 }
 
+function fnvMixStr(h: number, s: string): number {
+  let hash = h;
+  for (let i = 0; i < s.length; i++) {
+    hash = fnvMix(hash, s.charCodeAt(i));
+  }
+  return hash;
+}
+
 /**
  * Computes a fast deterministic 32-bit FNV-1a checksum of the simulation state.
  * Never reads `localPlayerId` or UI-only fields.
@@ -50,6 +58,7 @@ export function computeSimHash(sim: GameSimulation): number {
     h = fnvMix(h, Math.round(sq.morale * 10));
     h = fnvMix(h, aliveCount);
     h = fnvMix(h, hpSum);
+    h = fnvMixStr(h, sq.equippedWeapon ?? '');
   }
 
   for (const b of sim.buildings) {
@@ -74,6 +83,7 @@ export function computeSimHash(sim: GameSimulation): number {
     h = fnvMix(h, Math.round(d.hp * 10));
     h = fnvMix(h, Math.round(d.stasisShieldHp * 10));
     h = fnvMix(h, d.carrierSquadId ?? -1);
+    h = fnvMixStr(h, d.equippedWeapon ?? '');
   }
 
   for (const sp of sim.strategicPoints) {

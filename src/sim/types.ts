@@ -79,6 +79,28 @@ export type UpgradeId =
   | 'xis_optical_camo'
   | 'xis_cas_wing';
 
+export type SquadWeaponId =
+  | 'fels_flamethrower'
+  | 'fels_smg'
+  | 'fels_at_launcher'
+  | 'fels_lmg'
+  | 'vesp_gas_launcher'
+  | 'vesp_assault_rifle'
+  | 'vesp_lmg';
+
+export interface SquadWeaponDefinition {
+  id: SquadWeaponId;
+  faction: FactionId;
+  name: string;
+  shortName: string;
+  description: string;
+  unitIds: string[];
+  requiredUpgrade?: UpgradeId;
+  costAlloy: number;
+  costNacar: number;
+  isLmg?: boolean;
+}
+
 export type AbilityId =
   | 'cavar_tunel'
   | 'granada_conmocion'
@@ -123,8 +145,9 @@ export interface WeaponStats {
   ignoresCover?: boolean;      // true for flamethrowers / gas / explosions
   spawnsMiniGas?: boolean;     // true for Vesp gas launcher upgrade
   fireArcHalfAngle?: number;   // directional cone half-angle in radians (e.g. PI/4 = 90° cone for Pillbox!)
-  suppresses?: boolean;        // true for heavy MG pillbox suppression!
+  suppresses?: boolean;        // true for heavy MG pillbox / LMG suppression!
   isMachineGun?: boolean;      // true for rapid bullet stream & fast repeating MG audio
+  requiresStationary?: boolean;// true for LMGs: cannot fire while squad is moving!
 }
 
 export interface AbilityDefinition {
@@ -358,6 +381,7 @@ export interface SquadState {
   heatSources?: Record<number, number>; // attackerSquadId -> last lasgun hit time (thermal focus)
   carryingDownedId?: number | null;     // ID of friendly DownedUnitState being dragged/carried
   lastFatalHeavyBlast?: boolean;        // true if final lethal blow was heavy explosive/artillery
+  equippedWeapon?: SquadWeaponId | null;// manual special weapon bought per squad
 }
 
 export interface DownedUnitState {
@@ -377,6 +401,7 @@ export interface DownedUnitState {
   carrierSquadId: number | null;
   vtolExtractingAirId: number | null;
   everPickedUp: boolean;    // Felswand brotherhood check (-15% if false when dying)
+  equippedWeapon?: SquadWeaponId | null;
 }
 
 export interface ProductionItem {
@@ -497,6 +522,7 @@ export interface ProjectileState {
   corrodeOnHit?: boolean;
   spawnGasOnHit?: boolean;
   spawnFlameOnHit?: boolean;
+  suppresses?: boolean;
   arcHeight: number;
   progress: number;
   distance: number;
@@ -662,6 +688,7 @@ export type GameCommand =
   | { type: 'train_unit'; team: TeamId; buildingId?: number; unitDefId: string }
   | { type: 'cancel_production'; team: TeamId; buildingId?: number; queueIndex: number }
   | { type: 'research_upgrade'; team: TeamId; upgradeId: UpgradeId }
+  | { type: 'equip_squad_weapon'; team: TeamId; squadId: number; weaponId: SquadWeaponId }
   | { type: 'set_rally'; team: TeamId; buildingId?: number; targetPos: Vec2 };
 
 export type SimEvent =
@@ -685,6 +712,7 @@ export type SimEvent =
   | { type: 'veterancy_up'; pos: Vec2; team: TeamId; squadId: number; level: 1 | 2 | 3 }
   | { type: 'squad_wiped'; pos: Vec2; team: TeamId; defId: string }
   | { type: 'air_destroyed'; pos: Vec2; team: TeamId; kind: AirUnitKind }
+  | { type: 'kamikaze_blast'; pos: Vec2; radius: number; team: TeamId }
   | { type: 'vtol_deploy'; pos: Vec2; radius: number; team: TeamId; kind: AirUnitKind }
   | { type: 'cohesion_loss'; team: TeamId; delta: number; remaining: number; unitName: string; reason: string; pos: Vec2 }
   | { type: 'unit_downed'; downedId: number; team: TeamId; faction: FactionId; pos: Vec2; hasStasis: boolean }

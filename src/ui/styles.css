@@ -1545,6 +1545,36 @@ body,
   opacity: 0.95 !important;
 }
 
+.coh-tile.squad-wep {
+  border-color: rgba(255, 166, 77, 0.52);
+  background: linear-gradient(180deg, #2d2219, #18130f);
+}
+
+.coh-tile.squad-wep .tile-ic {
+  color: #ffb866;
+}
+
+.coh-tile.squad-wep.equipped {
+  border-color: rgba(76, 217, 123, 0.78);
+  background: linear-gradient(180deg, #1b3826, #102016);
+  opacity: 0.9 !important;
+}
+
+.coh-tile.squad-wep.equipped .tile-ic,
+.coh-tile.squad-wep.equipped .tile-cost {
+  color: #5ee68a;
+}
+
+.coh-tile.squad-wep.locked {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(16, 20, 27, 0.8);
+}
+
+.coh-tile.squad-wep.unaffordable {
+  opacity: 0.48;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
 .tile-done {
   position: absolute;
   top: 2px;

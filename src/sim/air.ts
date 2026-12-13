@@ -735,7 +735,7 @@ function detonateKamikaze(sim: GameSimulation, air: AirUnitState): void {
     true,
     kz.buildingBonus
   );
-  sim.emitEvent({ type: 'impact', pos: { ...air.pos }, radius: kz.blastRadius, damageType: 'explosive' });
+  sim.emitEvent({ type: 'kamikaze_blast', pos: { ...air.pos }, radius: kz.blastRadius, team: air.team });
   removeAir(sim, air);
 }
 

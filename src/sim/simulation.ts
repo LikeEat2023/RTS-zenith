@@ -8,6 +8,7 @@ import {
   getBuildingDef,
   getRangeEffectiveness,
   getReinforceCost,
+  getSquadWeaponDef,
   getUnitDef,
   getUpgradeDef,
   getVetBonuses,
@@ -559,6 +560,7 @@ export class GameSimulation {
       reinforceDuration: 0,
       carryingDownedId: null,
       lastFatalHeavyBlast: false,
+      equippedWeapon: null,
     };
 
     this.squads.push(squad);
@@ -683,11 +685,12 @@ export class GameSimulation {
       }
     }
 
-    // Revives FREE at base with 1 living soldier + full veterancy & XP!
+    // Revives FREE at base with 1 living soldier + full veterancy, XP & equipped special weapon!
     const revived = this.spawnSquad(downed.team, downed.defId, rescuePos);
     const def = getUnitDef(downed.defId);
     revived.xp = downed.xp;
     revived.vetLevel = downed.vetLevel;
+    revived.equippedWeapon = downed.equippedWeapon ?? null;
     const tier = VETERANCY_TIERS[downed.vetLevel];
     const hasProp = downed.defId === 'vesp_levas' && this.hasUpgrade(downed.team, 'vesp_war_propaganda');
     const baseHp = hasProp ? def.hpPerModel * 1.2 : def.hpPerModel;
@@ -786,6 +789,7 @@ export class GameSimulation {
     corrodeOnHit?: boolean;
     spawnGasOnHit?: boolean;
     spawnFlameOnHit?: boolean;
+    suppresses?: boolean;
     arcHeight?: number;
   }): ProjectileState {
     const distance = Math.max(0.5, dist(params.sourcePos, params.targetPos));
@@ -813,6 +817,7 @@ export class GameSimulation {
       corrodeOnHit: params.corrodeOnHit,
       spawnGasOnHit: params.spawnGasOnHit,
       spawnFlameOnHit: params.spawnFlameOnHit,
+      suppresses: params.suppresses,
       arcHeight: params.arcHeight ?? (params.damageType === 'seismic' ? 9.0 : 0.45),
       progress: 0,
       distance,
@@ -822,14 +827,17 @@ export class GameSimulation {
   }
 
   /**
-   * Computes a squad's effective weapon factoring in all researched Arsenal upgrades!
+   * Computes a squad's effective weapon factoring in passive Arsenal upgrades
+   * and any special weapon manually equipped on this squad!
    */
   getEffectiveWeapon(sq: SquadState, def = getUnitDef(sq.defId)): WeaponStats {
     const base = def.weapon;
     const up = this.upgrades[sq.team];
+    const eq = sq.equippedWeapon ?? null;
+    const hasVisors = sq.faction === 'felswand' && def.role !== 'vehicle' && up.has('fels_lowlight_visors');
 
-    // Felswand Flamethrower Engineers
-    if (sq.defId === 'felswand_zapadores' && up.has('fels_flamethrowers')) {
+    // Per-squad equipped special weapons
+    if (eq === 'fels_flamethrower') {
       return {
         name: 'Lanzallamas de Galería',
         range: 28,
@@ -844,7 +852,7 @@ export class GameSimulation {
         meleeDamage: 14,
         meleeCooldown: 1.0,
         damageType: 'flame',
-        rangeProfile: { short: 1.4, medium: 0.75, long: 0.1 },
+        rangeProfile: { short: 1.4, medium: 0.75 * (hasVisors ? 1.25 : 1.0), long: 0.1 },
         optimalBand: 'short',
         canDamageArmor: false,
         buildingBonus: 1.4,
@@ -852,8 +860,7 @@ export class GameSimulation {
       };
     }
 
-    // Vesp Chemical Gas Launcher Engineers
-    if (sq.defId === 'vesp_zapadores' && up.has('vesp_gas_launchers')) {
+    if (eq === 'vesp_gas_launcher') {
       return {
         name: 'Lanzador de Gas Químico',
         range: 36,
@@ -876,45 +883,96 @@ export class GameSimulation {
       };
     }
 
+    if (eq === 'fels_lmg') {
+      return {
+        name: 'Ametralladora Ligera (Quieta)',
+        range: 62,
+        damage: 4.5,
+        cooldown: 0.24,
+        armorPenetration: 20,
+        moraleDamage: 4.8,
+        aoeRadius: 0,
+        projectileSpeed: 108,
+        isMelee: false,
+        meleeRange: base.meleeRange,
+        meleeDamage: base.meleeDamage,
+        meleeCooldown: base.meleeCooldown,
+        damageType: 'kinetic',
+        rangeProfile: { short: 1.0, medium: 1.2 * (hasVisors ? 1.25 : 1.0), long: 0.72 },
+        optimalBand: 'medium',
+        canDamageArmor: false,
+        suppresses: true,
+        isMachineGun: true,
+        requiresStationary: true,
+      };
+    }
+
+    if (eq === 'vesp_lmg') {
+      return {
+        name: 'MG Ligera Dinástica (Quieta)',
+        range: 68,
+        damage: 4.3,
+        cooldown: 0.24,
+        armorPenetration: 18,
+        moraleDamage: 4.8,
+        aoeRadius: 0,
+        projectileSpeed: 110,
+        isMelee: false,
+        meleeRange: base.meleeRange,
+        meleeDamage: base.meleeDamage,
+        meleeCooldown: base.meleeCooldown,
+        damageType: 'kinetic',
+        rangeProfile: { short: 0.85, medium: 1.15, long: 0.95 },
+        optimalBand: 'medium',
+        canDamageArmor: false,
+        suppresses: true,
+        isMachineGun: true,
+        requiresStationary: true,
+      };
+    }
+
+    let name = base.name;
     let damage = base.damage;
     let meleeDamage = base.meleeDamage;
     let armorPen = base.armorPenetration;
     let canDamageArmor = base.canDamageArmor;
     let damageType = base.damageType;
+    let optimalBand = base.optimalBand;
     const rangeProfile = { ...base.rangeProfile };
 
-    if (sq.faction === 'felswand' && def.role !== 'vehicle') {
-      if (up.has('fels_lowlight_visors')) {
-        rangeProfile.medium *= 1.25;
-      }
-      if (up.has('fels_extended_arms') && (sq.defId === 'felswand_fusileros' || sq.defId === 'felswand_guardias')) {
-        rangeProfile.short *= 1.3;
-      }
-      if (up.has('fels_at_launchers') && (sq.defId === 'felswand_fusileros' || sq.defId === 'felswand_guardias')) {
-        canDamageArmor = true;
-        armorPen = Math.max(armorPen, 58);
-        damageType = 'explosive';
-      }
+    if (hasVisors) {
+      rangeProfile.medium *= 1.25;
     }
 
-    if (sq.defId === 'vesp_levas') {
-      if (up.has('vesp_assault_rifles')) {
-        rangeProfile.medium *= 1.35;
-        rangeProfile.long *= 1.4;
-      }
-      if (up.has('vesp_war_propaganda')) {
-        damage *= 1.2;
-        if (meleeDamage !== undefined) meleeDamage *= 1.2;
-      }
+    if (eq === 'fels_smg') {
+      name = 'Escopetas y Subfusiles';
+      rangeProfile.short *= 1.3;
+      optimalBand = 'short';
+    } else if (eq === 'fels_at_launcher') {
+      name = 'Lanzagranadas Antitanque';
+      canDamageArmor = true;
+      armorPen = Math.max(armorPen, 58);
+      damageType = 'explosive';
+    } else if (eq === 'vesp_assault_rifle') {
+      name = 'Fusiles de Asalto Dinásticos';
+      rangeProfile.medium *= 1.35;
+      rangeProfile.long *= 1.4;
+    }
+
+    if (sq.defId === 'vesp_levas' && up.has('vesp_war_propaganda')) {
+      damage *= 1.2;
+      if (meleeDamage !== undefined) meleeDamage *= 1.2;
     }
 
     return {
       ...base,
+      name,
       damage,
       meleeDamage,
       armorPenetration: armorPen,
       canDamageArmor,
       damageType,
+      optimalBand,
       rangeProfile,
     };
   }
@@ -1557,6 +1615,49 @@ export class GameSimulation {
           upgradeId: up.id,
           remainingTime: up.researchTime,
           totalTime: up.researchTime,
+        });
+        return { ok: true };
+      }
+
+      case 'equip_squad_weapon': {
+        const sq = this.getSquad(cmd.squadId);
+        if (!sq || sq.team !== cmd.team || !sq.soldiers.some((s) => s.alive)) {
+          return { ok: false, reason: 'Escuadra no encontrada.' };
+        }
+        if (sq.underground || sq.isRetreating || sq.embarkedInSquadId !== null) {
+          return { ok: false, reason: 'La escuadra no puede equipar armas en este estado.' };
+        }
+        const wDef = getSquadWeaponDef(cmd.weaponId);
+        if (!wDef.unitIds.includes(sq.defId)) {
+          return { ok: false, reason: 'Esta escuadra no puede equipar esa arma.' };
+        }
+        if (wDef.requiredUpgrade && !this.hasUpgrade(cmd.team, wDef.requiredUpgrade)) {
+          const reqUp = getUpgradeDef(wDef.requiredUpgrade);
+          return { ok: false, reason: `Requiere investigar "${reqUp.name}" en el Arsenal [F4].` };
+        }
+        if (sq.equippedWeapon === cmd.weaponId) {
+          return { ok: false, reason: 'Esta escuadra ya tiene equipada esa arma.' };
+        }
+        const res = this.resources[cmd.team];
+        if (res.alloy < wDef.costAlloy || res.nacar < wDef.costNacar) {
+          return {
+            ok: false,
+            reason: `Necesitás ${wDef.costAlloy} Aleación${wDef.costNacar > 0 ? ` y ${wDef.costNacar} Nácar Negro` : ''}.`,
+          };
+        }
+        res.alloy -= wDef.costAlloy;
+        res.nacar -= wDef.costNacar;
+        sq.equippedWeapon = cmd.weaponId;
+        for (const s of sq.soldiers) {
+          if (s.alive) s.attackCooldown = Math.min(s.attackCooldown, 0.2);
+        }
+        const uDef = getUnitDef(sq.defId);
+        this.emitEvent({
+          type: 'alert',
+          team: cmd.team,
+          pos: { ...sq.pos },
+          message: `${uDef.shortName} equipada con ${wDef.shortName}.`,
+          severity: 'info',
         });
         return { ok: true };
       }
@@ -3247,16 +3348,8 @@ export class GameSimulation {
       return { kind: 'building', pos: bestB.pos, radius: bestB.radius, building: bestB };
     }
 
-    // Auto-finish visible enemy downed units if no active combat threats are in range
-    for (const d of this.downedUnits) {
-      if (!this.isEnemy(sq.team, d.team) || d.carrierSquadId !== null || d.vtolExtractingAirId !== null) continue;
-      if (!this.fog.isPosVisible(sq.team, d.pos)) continue;
-      if (!this.canFireAt(weapon, sq.pos, d.pos)) continue;
-      if (dist(sq.pos, d.pos) <= aggroRange) {
-        return { kind: 'downed', pos: d.pos, radius: 1.2, downed: d };
-      }
-    }
-
+    // Enemy downed units are NOT auto-finished: leaving wounded enemies on the field is a tactical choice
+    // (explicit right-click 'finish_downed' or AoE blasts are required to finish them off).
     return null;
   }
 
@@ -3331,6 +3424,7 @@ export class GameSimulation {
           this.emitEvent({ type: 'melee_hit', pos: { ...target.pos }, team: sq.team });
         }
       } else if (sq.order.type !== 'melee_charge' && dToTarget <= weapon.range + 1.0) {
+        if (weapon.requiresStationary && (sq.isMoving || sq.path.length > 0)) continue;
         if (target.kind !== 'air' && !this.canFireAt(weapon, s.pos, target.pos)) continue;
 
         if (s.attackCooldown <= 0) {
@@ -3363,6 +3457,7 @@ export class GameSimulation {
             buildingBonus: weapon.buildingBonus ?? 1.0,
             ignoresCover: weapon.ignoresCover ?? false,
             spawnGasOnHit: weapon.spawnsMiniGas ?? false,
+            suppresses: weapon.suppresses ?? false,
           });
           this.emitEvent({
             type: 'weapon_fire',
@@ -3466,6 +3561,12 @@ export class GameSimulation {
           p.canDamageArmor,
           isHeavyBlast
         );
+        if (p.suppresses) {
+          const tDef = getUnitDef(sq.defId);
+          if (tDef.role !== 'vehicle' && !tDef.suppressionImmune) {
+            sq.status.suppressedTimer = Math.max(sq.status.suppressedTimer, 2.5);
+          }
+        }
       }
     } else if (p.targetBuildingId !== undefined) {
       const b = this.getBuilding(p.targetBuildingId);
@@ -3844,6 +3945,7 @@ export class GameSimulation {
             carrierSquadId: null,
             vtolExtractingAirId: null,
             everPickedUp: false,
+            equippedWeapon: sq.equippedWeapon ?? null,
           };
           this.downedUnits.push(downed);
           this.emitEvent({
