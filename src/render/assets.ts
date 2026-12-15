@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { AirUnitKind, BuildingKind, FactionId } from '../sim/types';
+import { buildXiscarsActiveUnit, buildXiscarsGuardUnit } from './xiscarsModels';
 
 export interface GlbModelOptions {
   /** Desired largest dimension in world units (auto-normalizes Sketchfab models of any scale). */
@@ -64,7 +65,7 @@ const DEFAULT_GLB_TARGET_SIZES: Record<string, number> = {
   vesp_elite: 2.25,
   vesp_celadora: 2.35,
   xiscars_tech: 2.05,
-  xiscars_asset: 2.1,
+  xiscars_active: 2.1,
   xiscars_guard: 2.25,
 };
 
@@ -690,117 +691,14 @@ export class AssetRegistry {
 
     switch (modelId) {
       // ======================== XISCARS ========================
-      case 'xiscars_tech': {
-        const g = new THREE.Group();
-        const suit = flatMat(0xdfe6ea, 0.55, 0.15);
-        const dark = flatMat(0x39424a, 0.5, 0.3);
-        const visor = flatMat(0x4fd5ff, 0.4, 0.1, 0x2aa8d6);
-        const accent = flatMat(teamHighlight, 0.45, 0.2, teamHighlight);
-        const legL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.8, 0.24), suit);
-        legL.position.set(-0.15, 0.4, 0);
-        const legR = legL.clone();
-        legR.position.x = 0.15;
-        g.add(legL, legR);
-        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.7, 0.34), suit);
-        torso.position.y = 1.15;
-        g.add(torso);
-        const pack = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.5, 0.22), dark);
-        pack.position.set(0, 1.2, -0.28);
-        g.add(pack);
-        const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.1, 0.36), accent);
-        stripe.position.y = 1.4;
-        g.add(stripe);
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 6, 5), suit);
-        head.position.y = 1.72;
-        g.add(head);
-        const vis = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.1), visor);
-        vis.position.set(0, 1.74, 0.17);
-        g.add(vis);
-        const tool = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.55), dark);
-        tool.position.set(0.34, 1.1, 0.3);
-        g.add(tool);
-        return g;
-      }
+      case 'xiscars_tech':
+        return buildXiscarsActiveUnit(teamHighlight, true);
 
-      case 'xiscars_active': {
-        // Lobotomized Active: pale, hunched, blank white mask, grey fatigues
-        const g = new THREE.Group();
-        const cloth = flatMat(0x8d959c, 0.8, 0.05);
-        const skin = flatMat(0xd8d2c8, 0.7, 0.05);
-        const mask = flatMat(0xf4f6f7, 0.5, 0.1);
-        const port = flatMat(0x4fd5ff, 0.4, 0.1, 0x2aa8d6);
-        const dark = flatMat(0x2e353b, 0.5, 0.3);
-        const accent = flatMat(teamHighlight, 0.45, 0.2, teamHighlight);
-        const legL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.78, 0.26), cloth);
-        legL.position.set(-0.16, 0.39, 0);
-        const legR = legL.clone();
-        legR.position.x = 0.16;
-        g.add(legL, legR);
-        const torso = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.78, 0.38), cloth);
-        torso.position.set(0, 1.15, 0.03);
-        torso.rotation.x = 0.12;
-        g.add(torso);
-        const band = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.1, 0.42), accent);
-        band.position.set(0, 1.42, 0.04);
-        g.add(band);
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 6, 5), skin);
-        head.position.set(0, 1.68, 0.1);
-        g.add(head);
-        const face = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.06), mask);
-        face.position.set(0, 1.66, 0.28);
-        g.add(face);
-        const implant = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.08), port);
-        implant.position.set(0, 1.84, 0.12);
-        g.add(implant);
-        const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.85), dark);
-        rifle.position.set(0.28, 1.1, 0.4);
-        g.add(rifle);
-        return g;
-      }
+      case 'xiscars_active':
+        return buildXiscarsActiveUnit(teamHighlight, false);
 
-      case 'xiscars_guard': {
-        // Human elite: sleek white-and-cyan armor, helmet, long lasgun
-        const g = new THREE.Group();
-        const armor = flatMat(0xf0f4f6, 0.4, 0.3);
-        const under = flatMat(0x2a3138, 0.5, 0.3);
-        const glow = flatMat(0x4fd5ff, 0.4, 0.1, 0x2aa8d6);
-        const accent = flatMat(teamHighlight, 0.45, 0.2, teamHighlight);
-        const legL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.82, 0.26), under);
-        legL.position.set(-0.15, 0.41, 0);
-        const legR = legL.clone();
-        legR.position.x = 0.15;
-        g.add(legL, legR);
-        const shinL = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.34, 0.3), armor);
-        shinL.position.set(-0.15, 0.3, 0.02);
-        const shinR = shinL.clone();
-        shinR.position.x = 0.15;
-        g.add(shinL, shinR);
-        const chest = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.74, 0.42), armor);
-        chest.position.y = 1.2;
-        g.add(chest);
-        const core = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.06), glow);
-        core.position.set(0, 1.28, 0.23);
-        g.add(core);
-        const padL = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.2, 0.36), accent);
-        padL.position.set(-0.45, 1.5, 0);
-        const padR = padL.clone();
-        padR.position.x = 0.45;
-        g.add(padL, padR);
-        const helm = new THREE.Mesh(new THREE.SphereGeometry(0.23, 6, 5), armor);
-        helm.position.y = 1.78;
-        g.add(helm);
-        const vis = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.09, 0.1), glow);
-        vis.position.set(0, 1.78, 0.2);
-        g.add(vis);
-        const gun = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 1.15), under);
-        gun.position.set(0.3, 1.2, 0.5);
-        g.add(gun);
-        const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.12, 6), glow);
-        lens.rotation.x = Math.PI / 2;
-        lens.position.set(0.3, 1.2, 1.1);
-        g.add(lens);
-        return g;
-      }
+      case 'xiscars_guard':
+        return buildXiscarsGuardUnit(teamHighlight);
 
       case 'xiscars_automaton': {
         // Tall fast bipedal combat construct with rail cannon + micro-missile pods

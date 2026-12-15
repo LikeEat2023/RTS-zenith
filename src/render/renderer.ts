@@ -21,6 +21,7 @@ import {
 import { AssetRegistry } from './assets';
 import { MapTexturePack, createMapTexturePack } from './terrainTextures';
 import { VFXManager } from './vfx';
+import type { BipedRig } from './xiscarsModels';
 
 interface RenderedSquad {
   group: THREE.Group;
@@ -2059,6 +2060,30 @@ export class GameRenderer {
         if (mesh.userData.drillCone) {
           const drill = mesh.userData.drillCone as THREE.Group;
           drill.rotation.z += dt * (sq.isMoving || sq.inCombatTimer > 0 ? 11.0 : 3.5);
+        }
+
+        if (mesh.userData.bipedRig) {
+          const rig = mesh.userData.bipedRig as BipedRig;
+          if (sq.isMoving) {
+            const stride = Math.sin(s.walkPhase * 1.15);
+            const legAmp = rig.style === 'lumber' ? 0.42 : 0.56;
+            rig.legL.rotation.x = stride * legAmp;
+            rig.legR.rotation.x = -stride * legAmp;
+            rig.torso.rotation.x = rig.baseTorsoPitch + Math.abs(stride) * (rig.style === 'lumber' ? 0.08 : 0.04);
+            rig.torso.rotation.z = stride * (rig.style === 'lumber' ? 0.075 : 0.025);
+            rig.torso.rotation.y = -stride * 0.06;
+            rig.armL.rotation.x = -stride * 0.12;
+            rig.armR.rotation.x = stride * 0.12;
+          } else {
+            const breathe = Math.sin(sim.time * 2.4 + s.id * 1.3);
+            rig.legL.rotation.x *= 0.8;
+            rig.legR.rotation.x *= 0.8;
+            rig.torso.rotation.x = rig.baseTorsoPitch + breathe * 0.022;
+            rig.torso.rotation.z *= 0.8;
+            rig.torso.rotation.y *= 0.8;
+            rig.armL.rotation.x *= 0.8;
+            rig.armR.rotation.x *= 0.8;
+          }
         }
 
         if (mesh.userData.walkerLegs) {

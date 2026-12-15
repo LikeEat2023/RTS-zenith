@@ -35,7 +35,7 @@ Acá podés soltar modelos `.glb` descargados de Sketchfab o exportados desde Bl
 ### Infantería (cada soldado individual de la escuadra)
 - **Felswand:** `felswand_sapper`, `felswand_rifle`, `felswand_guard`, `felswand_mortar`
 - **Vesp:** `vesp_sapper`, `vesp_levy`, `vesp_elite`, `vesp_celadora`
-- **Xiscars:** `xiscars_tech`, `xiscars_asset`, `xiscars_guard`
+- **Xiscars:** `xiscars_tech`, `xiscars_active`, `xiscars_guard`
 
 ### Edificios (`bldg_<faccion>_<tipo>`)
 - `<faccion>`: `felswand`, `vesp`, `xiscars`
@@ -52,3 +52,4 @@ Acá podés soltar modelos `.glb` descargados de Sketchfab o exportados desde Bl
 - `playAnimations`: `true` para reproducir clips embebidos en el `.glb` (rotores, turbinas, caminar).
 - `animationSpeed`: velocidad de reproducción de animaciones (por defecto `1.0`).
 - `teamColorTint`: `0` deja intactas las texturas originales de Sketchfab; `0.15` mezcla un tinte sutil del color del jugador.
+

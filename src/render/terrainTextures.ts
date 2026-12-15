@@ -495,3 +495,4 @@ export function createMapTexturePack(maxAnisotropy = 8): MapTexturePack {
     },
   };
 }
+

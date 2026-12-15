@@ -388,6 +388,36 @@ if (autoFaction === 'felswand' || autoFaction === 'vesp' || autoFaction === 'xis
     controller.focusPosition({ x: 59, z: 111 });
     renderer.camDistance = 42;
     renderer.updateCameraTransform();
+  } else if (selMode === 'xiscars_showcase') {
+    // Showcase sculpted Xiscars Activo Kharuun, Técnico, Guardia Humana + Sketchfab VTOL GLB!
+    activeSim.resources[0].req = 950;
+    activeSim.resources[0].alloy = 600;
+    activeSim.resources[0].nacar = 320;
+    const hq = activeSim.getHQ(0)!;
+    const tech = activeSim.squads.find((s) => s.team === 0 && s.defId === 'xiscars_tecnicos')!;
+    const active = activeSim.squads.find((s) => s.team === 0 && s.defId === 'xiscars_activos')!;
+    tech.pos = { x: hq.pos.x + 22, z: hq.pos.z - 4.5 };
+    active.pos = { x: hq.pos.x + 22, z: hq.pos.z + 1.5 };
+    const guard = activeSim.spawnSquad(0, 'xiscars_guardia', { x: hq.pos.x + 22, z: hq.pos.z + 7.5 });
+    for (const sq of [tech, active, guard]) {
+      for (const s of sq.soldiers) {
+        s.facing = Math.PI * 0.35;
+      }
+      sq.facing = Math.PI * 0.35;
+    }
+    // Spawn a hovering VTOL right beside them to verify vtol.glb orientation & scale!
+    activeSim.dispatch({
+      type: 'vtol_uav_drop',
+      team: 0,
+      targetPos: { x: hq.pos.x + 30, z: hq.pos.z + 1 },
+    });
+    for (let i = 0; i < 24; i++) activeSim.step(SIM_DT);
+    controller.selectOnlySquad(guard.id, false);
+    controller.focusPosition({ x: hq.pos.x + 24, z: hq.pos.z + 2 });
+    renderer.camDistance = 16;
+    renderer.camPitch = 0.56;
+    renderer.camYaw = 0.55;
+    renderer.updateCameraTransform();
   }
   if (params.get('cam') === 'mid') {
     controller.focusPosition({ x: 180, z: 110 });
