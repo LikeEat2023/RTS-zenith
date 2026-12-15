@@ -2,7 +2,7 @@
   "models": {
     "air_vtol": {
       "file": "vtol.glb",
-      "enabled": false,
+      "enabled": true,
       "targetSize": 9.6,
       "rotationYDeg": 0,
       "offsetY": 0,
@@ -71,3 +71,4 @@
     }
   }
 }
+
