@@ -47,6 +47,13 @@ export class TacticalAudio {
     switch (ev.type) {
       case 'weapon_fire': {
         if (!visibleToPlayer) return;
+        if (ev.isRedLaser) {
+          if (now - this.lastShotTime < 0.06) return;
+          this.lastShotTime = now;
+          this.tone(960, 410, 0.15, 'sawtooth', 0.065);
+          this.tone(1520, 720, 0.09, 'sine', 0.042);
+          return;
+        }
         if (ev.isMachineGun) {
           if (now - this.lastMgTime < 0.065) return;
           this.lastMgTime = now;

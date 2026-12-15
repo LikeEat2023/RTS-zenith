@@ -278,7 +278,74 @@ export class AssetRegistry {
 
     cloned.userData.isGlb = true;
     cloned.userData.glbKey = key;
+    this.attachGlbProceduralRig(key, cloned);
     return cloned;
+  }
+
+  /**
+   * Automatically hooks archaic procedural animations onto known multi-part Sketchfab GLBs
+   * (e.g. vectoring VTOL wingtip engines on `vtol.glb`, upper-body mech sway on `automaton.glb`).
+   */
+  private attachGlbProceduralRig(key: string, cloned: THREE.Group): void {
+    cloned.updateMatrixWorld(true);
+
+    if (key === 'air_vtol' || key.startsWith('air_vtol_')) {
+      const engineNodes: THREE.Object3D[] = [];
+      for (const name of ['Cylinder', 'Cylinder.001']) {
+        const found = cloned.getObjectByName(name);
+        if (found) engineNodes.push(found);
+      }
+      if (engineNodes.length > 0) {
+        const engBox = new THREE.Box3();
+        for (const n of engineNodes) engBox.expandByObject(n);
+        const hinge = new THREE.Vector3();
+        const size = new THREE.Vector3();
+        engBox.getCenter(hinge);
+        engBox.getSize(size);
+
+        const pivot = new THREE.Group();
+        pivot.position.set(0, hinge.y, hinge.z);
+        cloned.add(pivot);
+        pivot.updateMatrixWorld(true);
+        for (const n of engineNodes) {
+          pivot.attach(n);
+        }
+
+        // Subtle thruster jet cones beneath the two wingtip engines that tilt with the nacelles
+        const flameMat = new THREE.MeshBasicMaterial({
+          color: 0xffa63d,
+          transparent: true,
+          opacity: 0.72,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        const flameGeo = new THREE.ConeGeometry(0.45, 2.0, 7, 1, true);
+        flameGeo.translate(0, -1.0, 0);
+        const wingX = Math.max(2.4, size.x * 0.42);
+        const nozzleY = engBox.min.y - hinge.y + 0.1;
+        const flL = new THREE.Mesh(flameGeo, flameMat);
+        flL.position.set(-wingX, nozzleY, 0);
+        const flR = new THREE.Mesh(flameGeo, flameMat);
+        flR.position.set(wingX, nozzleY, 0);
+        pivot.add(flL, flR);
+
+        cloned.userData.vtolTiltPivot = pivot;
+        cloned.userData.vtolGlbFlames = [flL, flR];
+      }
+    } else if (key === 'xiscars_automaton') {
+      const upper = cloned.getObjectByName('MechModel_BodyUp_0');
+      if (upper) {
+        const upBox = new THREE.Box3().setFromObject(upper);
+        const waist = new THREE.Vector3();
+        upBox.getCenter(waist);
+        const waistPivot = new THREE.Group();
+        waistPivot.position.set(0, upBox.min.y + 0.35, waist.z);
+        cloned.add(waistPivot);
+        waistPivot.updateMatrixWorld(true);
+        waistPivot.attach(upper);
+        cloned.userData.mechBodyUp = waistPivot;
+      }
+    }
   }
 
   createUnitMesh(modelId: string, colorHex: number): THREE.Group {

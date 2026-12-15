@@ -2086,6 +2086,20 @@ export class GameRenderer {
           }
         }
 
+        if (mesh.userData.mechBodyUp) {
+          const upper = mesh.userData.mechBodyUp as THREE.Group;
+          if (sq.isMoving) {
+            const step = Math.sin(s.walkPhase * 0.9);
+            upper.rotation.z = step * 0.055;
+            upper.rotation.y = -step * 0.07;
+            upper.rotation.x = 0.04 + Math.abs(step) * 0.035;
+          } else {
+            upper.rotation.z *= 0.82;
+            upper.rotation.y *= 0.82;
+            upper.rotation.x *= 0.82;
+          }
+        }
+
         if (mesh.userData.walkerLegs) {
           const legs = mesh.userData.walkerLegs as THREE.Group[];
           const amp = sq.isMoving ? 0.32 : 0.04;
@@ -2544,6 +2558,19 @@ export class GameRenderer {
 
       if (vis.mesh.userData.mixer) {
         (vis.mesh.userData.mixer as THREE.AnimationMixer).update(dt);
+      }
+
+      // Animate GLB VTOL vectoring tilt-engines (vertical on hover/landing -> diagonal/angled in forward flight!)
+      const vtolPivot = vis.mesh.userData.vtolTiltPivot as THREE.Group | undefined;
+      if (vtolPivot) {
+        vtolPivot.rotation.x = vis.curNacellePitch * 0.62;
+        const glbFlames = vis.mesh.userData.vtolGlbFlames as THREE.Mesh[] | undefined;
+        if (glbFlames) {
+          const jitter = 0.9 + Math.sin(air.fxTimer * 35) * 0.14;
+          for (const fl of glbFlames) {
+            fl.scale.set(1, flameScale * jitter, 1);
+          }
+        }
       }
 
       // Animate tilt-jet nacelles, thruster flame cones, doors & landing gear

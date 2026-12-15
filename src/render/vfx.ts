@@ -38,7 +38,9 @@ export class VFXManager {
     switch (ev.type) {
       case 'weapon_fire': {
         if (!isVisibleToPlayer) return;
-        if (ev.isMachineGun) {
+        if (ev.isRedLaser) {
+          this.spawnRedLaserBeam(ev.from, ev.to);
+        } else if (ev.isMachineGun) {
           this.spawnMachineGunBurst(ev.from, ev.to);
         } else {
           this.spawnTracer(ev.from, ev.to, ev.damageType);
@@ -614,6 +616,57 @@ export class VFXManager {
     this.spawnExpandingRing(from, 0.95, 0xffcc44, 0.09);
   }
 
+  private spawnRedLaserBeam(from: Vec2, to: Vec2): void {
+    // Focused crimson thermal laser beam (Guardia Humana Lasgun) with hot white-rose core & red flash!
+    const y1 = getTerrainHeight(from.x, from.z) + 1.35;
+    const y2 = getTerrainHeight(to.x, to.z) + 1.05;
+    const p1 = new THREE.Vector3(from.x, y1, from.z);
+    const p2 = new THREE.Vector3(to.x, y2, to.z);
+    const dir = new THREE.Vector3().subVectors(p2, p1);
+    const len = Math.max(0.4, dir.length());
+    const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+
+    const beamGroup = new THREE.Group();
+    beamGroup.position.copy(mid);
+    beamGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+
+    const outerMat = new THREE.MeshBasicMaterial({
+      color: 0xff1a2b,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+    });
+    const outer = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, len, 6, 1, true), outerMat);
+
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xffdce0,
+      transparent: true,
+      opacity: 0.98,
+      depthWrite: false,
+    });
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, len, 5, 1, true), coreMat);
+
+    beamGroup.add(outer, core);
+    this.group.add(beamGroup);
+
+    this.transients.push({
+      mesh: beamGroup,
+      age: 0,
+      maxAge: 0.28,
+      update: (t) => {
+        const fade = 1 - t;
+        const widthScale = 0.45 + fade * 0.75;
+        outer.scale.set(widthScale, 1, widthScale);
+        core.scale.set(widthScale, 1, widthScale);
+        outerMat.opacity = 0.88 * fade;
+        coreMat.opacity = 0.98 * fade;
+      },
+    });
+
+    this.spawnExpandingRing(from, 0.85, 0xff2638, 0.14);
+    this.spawnExpandingRing(to, 1.35, 0xff2638, 0.24);
+  }
+
   private spawnTracer(
     from: Vec2,
     to: Vec2,
@@ -629,9 +682,11 @@ export class VFXManager {
         ? 0x70ff66
         : damageType === 'flame'
           ? 0xff5f1a
-          : damageType === 'seismic' || damageType === 'explosive'
-            ? 0xff9d3b
-            : 0xffe8a3);
+          : damageType === 'thermal'
+            ? 0x5ce2ff
+            : damageType === 'seismic' || damageType === 'explosive'
+              ? 0xff9d3b
+              : 0xffe8a3);
 
     const pts = [new THREE.Vector3(from.x, y1, from.z), new THREE.Vector3(to.x, y2, to.z)];
     const geo = new THREE.BufferGeometry().setFromPoints(pts);

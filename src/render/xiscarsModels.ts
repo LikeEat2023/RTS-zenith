@@ -1053,7 +1053,15 @@ export function buildXiscarsGuardUnit(teamColorHex: number): THREE.Group {
   shroudRail.position.set(0, 0.02, 0.46);
   rifle.add(shroudRail);
 
-  const focusLens = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.08, 8), cyanLens);
+  const focusLens = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.034, 0.034, 0.09, 8),
+    new THREE.MeshStandardMaterial({
+      color: 0xff2a3c,
+      emissive: 0xff1828,
+      emissiveIntensity: 1.6,
+      roughness: 0.15,
+    })
+  );
   focusLens.rotation.x = Math.PI / 2;
   focusLens.position.set(0, 0.035, 0.78);
   rifle.add(focusLens);

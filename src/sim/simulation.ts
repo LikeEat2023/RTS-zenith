@@ -3466,6 +3466,7 @@ export class GameSimulation {
             damageType: weapon.damageType,
             team: sq.team,
             isMachineGun: weapon.isMachineGun,
+            isRedLaser: Boolean(_def.thermalFocus),
           });
         }
       }

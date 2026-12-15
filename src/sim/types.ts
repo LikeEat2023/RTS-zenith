@@ -692,7 +692,15 @@ export type GameCommand =
   | { type: 'set_rally'; team: TeamId; buildingId?: number; targetPos: Vec2 };
 
 export type SimEvent =
-  | { type: 'weapon_fire'; from: Vec2; to: Vec2; damageType: WeaponStats['damageType']; team: TeamId; isMachineGun?: boolean }
+  | {
+      type: 'weapon_fire';
+      from: Vec2;
+      to: Vec2;
+      damageType: WeaponStats['damageType'];
+      team: TeamId;
+      isMachineGun?: boolean;
+      isRedLaser?: boolean;
+    }
   | { type: 'impact'; pos: Vec2; radius: number; damageType: WeaponStats['damageType'] }
   | { type: 'ricochet'; pos: Vec2 }
   | { type: 'melee_hit'; pos: Vec2; team: TeamId }
