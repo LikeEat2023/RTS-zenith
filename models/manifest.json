@@ -1,0 +1,73 @@
+{
+  "models": {
+    "air_vtol": {
+      "file": "vtol.glb",
+      "enabled": false,
+      "targetSize": 9.6,
+      "rotationYDeg": 0,
+      "offsetY": 0,
+      "playAnimations": true,
+      "animationSpeed": 1.0,
+      "teamColorTint": 0
+    },
+    "air_vtol_cas": {
+      "file": "vtol_cas.glb",
+      "enabled": false,
+      "targetSize": 9.6,
+      "rotationYDeg": 0,
+      "offsetY": 0,
+      "playAnimations": true
+    },
+    "air_kamikaze": {
+      "file": "kamikaze.glb",
+      "enabled": false,
+      "targetSize": 2.8,
+      "rotationYDeg": 0,
+      "offsetY": 0,
+      "playAnimations": true
+    },
+    "xiscars_uav": {
+      "file": "xiscars_uav.glb",
+      "enabled": false,
+      "targetSize": 4.8,
+      "rotationYDeg": 0,
+      "offsetY": 0
+    },
+    "xiscars_automaton": {
+      "file": "xiscars_automaton.glb",
+      "enabled": false,
+      "targetSize": 6.4,
+      "rotationYDeg": 0,
+      "offsetY": 0,
+      "playAnimations": true
+    },
+    "vesp_hunter": {
+      "file": "vesp_hunter.glb",
+      "enabled": false,
+      "targetSize": 6.2,
+      "rotationYDeg": 0,
+      "offsetY": 0
+    },
+    "vesp_scarab": {
+      "file": "vesp_scarab.glb",
+      "enabled": false,
+      "targetSize": 6.8,
+      "rotationYDeg": 0,
+      "offsetY": 0
+    },
+    "felswand_transport": {
+      "file": "felswand_transport.glb",
+      "enabled": false,
+      "targetSize": 6.2,
+      "rotationYDeg": 0,
+      "offsetY": 0
+    },
+    "felswand_breacher": {
+      "file": "felswand_breacher.glb",
+      "enabled": false,
+      "targetSize": 6.6,
+      "rotationYDeg": 0,
+      "offsetY": 0
+    }
+  }
+}
