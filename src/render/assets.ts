@@ -1,6 +1,86 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { AirUnitKind, BuildingKind, FactionId } from '../sim/types';
+
+export interface GlbModelOptions {
+  /** Desired largest dimension in world units (auto-normalizes Sketchfab models of any scale). */
+  targetSize?: number;
+  /** Extra uniform scale multiplier applied on top of targetSize (or raw scale when targetSize is 0). */
+  scale?: number;
+  /** Yaw correction in degrees so the model's nose faces +Z. */
+  rotationYDeg?: number;
+  rotationXDeg?: number;
+  rotationZDeg?: number;
+  /** Vertical offset in world units after resting the model's lowest point on y = 0. */
+  offsetY?: number;
+  /** Automatically play embedded glTF animation clips (rotors, walk cycles, etc.). Default: true. */
+  playAnimations?: boolean;
+  /** Playback speed multiplier for embedded animations. Default: 1.0. */
+  animationSpeed?: number;
+  /** Subtle team color tint factor (0 = keep original Sketchfab textures untouched, 0.1–0.25 = subtle tint). */
+  teamColorTint?: number;
+}
+
+export interface GlbManifestEntry extends GlbModelOptions {
+  /** Path relative to `public/models/` (e.g. `"vtol.glb"` or `"xiscars/vtol.glb"`). */
+  file: string;
+  /** Set to true once you place the .glb file in `public/models/`. */
+  enabled?: boolean;
+}
+
+export interface GlbManifest {
+  models: Record<string, GlbManifestEntry>;
+}
+
+interface GlbTemplate {
+  scene: THREE.Group;
+  animations: THREE.AnimationClip[];
+  options: GlbModelOptions;
+}
+
+const DEFAULT_GLB_TARGET_SIZES: Record<string, number> = {
+  // Air units
+  air_vtol: 9.6,
+  air_vtol_transport: 9.6,
+  air_vtol_uav: 9.6,
+  air_vtol_cas: 9.6,
+  air_kamikaze: 2.8,
+  // Vehicles & mechs
+  felswand_transport: 6.2,
+  felswand_breacher: 6.6,
+  vesp_fumigator: 5.4,
+  vesp_hunter: 6.2,
+  vesp_scarab: 6.8,
+  xiscars_uav: 4.8,
+  xiscars_automaton: 6.4,
+  // Infantry (per individual soldier model)
+  felswand_sapper: 2.0,
+  felswand_rifle: 2.1,
+  felswand_guard: 2.35,
+  felswand_mortar: 2.15,
+  vesp_sapper: 2.0,
+  vesp_levy: 2.05,
+  vesp_elite: 2.25,
+  vesp_celadora: 2.35,
+  xiscars_tech: 2.05,
+  xiscars_asset: 2.1,
+  xiscars_guard: 2.25,
+};
+
+function getDefaultTargetSize(key: string): number {
+  if (DEFAULT_GLB_TARGET_SIZES[key] !== undefined) return DEFAULT_GLB_TARGET_SIZES[key];
+  if (key.startsWith('bldg_')) {
+    if (key.endsWith('_hq')) return 13.0;
+    if (key.endsWith('_tier3')) return 10.8;
+    if (key.endsWith('_tier2')) return 9.6;
+    if (key.endsWith('_arsenal')) return 8.8;
+    if (key.endsWith('_pillbox')) return 5.8;
+    return 9.5;
+  }
+  if (key.startsWith('air_')) return 9.2;
+  return 2.2;
+}
 
 function flatMat(
   color: number,
@@ -18,29 +98,191 @@ function flatMat(
 }
 
 /**
- * AssetRegistry produces stylized low-poly procedural Three.js models today,
- * and supports drop-in .glb overrides exported from Blender via registerGlbModel().
+ * AssetRegistry produces stylized low-poly procedural Three.js models,
+ * and seamlessly loads drop-in .glb/.gltf overrides (e.g. from Sketchfab or Blender)
+ * via `public/models/manifest.json` or `registerGlbModel()` with automatic scale/origin
+ * normalization, SkinnedMesh cloning, and AnimationMixer playback.
  */
 export class AssetRegistry {
-  private glbTemplates = new Map<string, THREE.Group>();
+  private glbTemplates = new Map<string, GlbTemplate>();
   private gltfLoader = new GLTFLoader();
+  private listeners = new Set<(modelKey: string) => void>();
 
-  async registerGlbModel(modelId: string, url: string): Promise<void> {
-    const gltf = await this.gltfLoader.loadAsync(url);
-    gltf.scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        obj.castShadow = true;
-        obj.receiveShadow = true;
+  onModelLoaded(cb: (modelKey: string) => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  hasGlb(key: string): boolean {
+    return this.glbTemplates.has(key);
+  }
+
+  getLoadedGlbKeys(): string[] {
+    return Array.from(this.glbTemplates.keys());
+  }
+
+  /**
+   * Loads `public/models/manifest.json` (respecting Vite BASE_URL for GitHub Pages)
+   * and registers every enabled `.glb` override asynchronously without blocking startup.
+   */
+  async preloadFromManifest(baseUrl?: string): Promise<string[]> {
+    if (typeof fetch === 'undefined') return [];
+    const base = baseUrl ?? ((import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? './');
+    const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+    const manifestUrl = `${normalizedBase}models/manifest.json`;
+
+    let manifest: GlbManifest;
+    try {
+      const resp = await fetch(manifestUrl, { cache: 'no-cache' });
+      if (!resp.ok) return [];
+      manifest = (await resp.json()) as GlbManifest;
+    } catch {
+      return [];
+    }
+
+    if (!manifest || !manifest.models || typeof manifest.models !== 'object') return [];
+
+    const loaded: string[] = [];
+    const tasks = Object.entries(manifest.models).map(async ([key, entry]) => {
+      if (!entry || !entry.enabled || !entry.file) return;
+      const cleanFile = entry.file.replace(/^\/+/, '');
+      const url = cleanFile.startsWith('http://') || cleanFile.startsWith('https://')
+        ? cleanFile
+        : `${normalizedBase}models/${cleanFile}`;
+      try {
+        await this.registerGlbModel(key, url, entry);
+        loaded.push(key);
+      } catch (err) {
+        console.warn(`[Zenith GLB] No se pudo cargar "${key}" desde ${url} (usando fallback procedural):`, err);
       }
     });
-    this.glbTemplates.set(modelId, gltf.scene);
+
+    await Promise.all(tasks);
+    return loaded;
+  }
+
+  async registerGlbModel(modelId: string, url: string, opts: GlbModelOptions = {}): Promise<void> {
+    const gltf = await this.gltfLoader.loadAsync(url);
+    const root = new THREE.Group();
+    const raw = gltf.scene;
+
+    raw.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = !modelId.startsWith('air_');
+        // Ensure double-sided transparency or PBR materials render cleanly under our lighting
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.envMapIntensity = Math.max(0.85, m.envMapIntensity ?? 1.0);
+          }
+        }
+      }
+    });
+
+    // Apply user orientation correction first so bounding box aligns to game axes (+Z forward, +Y up)
+    const pivot = new THREE.Group();
+    pivot.add(raw);
+    if (opts.rotationXDeg) pivot.rotation.x = THREE.MathUtils.degToRad(opts.rotationXDeg);
+    if (opts.rotationYDeg) pivot.rotation.y = THREE.MathUtils.degToRad(opts.rotationYDeg);
+    if (opts.rotationZDeg) pivot.rotation.z = THREE.MathUtils.degToRad(opts.rotationZDeg);
+
+    // Compute world bounds & auto-normalize scale and origin (centered in XZ, resting on y = 0)
+    pivot.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(pivot);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const maxDim = Math.max(size.x, size.y, size.z, 0.0001);
+    const desiredSize = opts.targetSize === 0 ? 0 : (opts.targetSize ?? getDefaultTargetSize(modelId));
+    const normScale = desiredSize > 0 ? desiredSize / maxDim : 1.0;
+    const finalScale = normScale * (opts.scale ?? 1.0);
+
+    pivot.scale.setScalar(finalScale);
+    pivot.position.set(
+      -center.x * finalScale,
+      -box.min.y * finalScale + (opts.offsetY ?? 0),
+      -center.z * finalScale
+    );
+    root.add(pivot);
+    root.updateMatrixWorld(true);
+
+    this.glbTemplates.set(modelId, {
+      scene: root,
+      animations: gltf.animations ?? [],
+      options: opts,
+    });
+
+    console.info(
+      `[Zenith GLB] Modelo "${modelId}" cargado (${url}) · tamaño=${(maxDim * finalScale).toFixed(2)}u · anims=${gltf.animations?.length ?? 0}`
+    );
+
+    for (const cb of this.listeners) {
+      try {
+        cb(modelId);
+      } catch {
+        // Ignore listener errors
+      }
+    }
+  }
+
+  /**
+   * Registers a local `.glb` File (e.g. from drag-and-drop or file picker) for instant in-game testing.
+   */
+  async registerGlbFile(modelId: string, file: File, opts: GlbModelOptions = {}): Promise<void> {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      await this.registerGlbModel(modelId, objectUrl, opts);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  private instantiateGlb(key: string, colorHex: number): THREE.Group | null {
+    const tpl = this.glbTemplates.get(key);
+    if (!tpl) return null;
+
+    const cloned = cloneSkinned(tpl.scene) as THREE.Group;
+    const tintAmt = tpl.options.teamColorTint ?? 0;
+
+    if (tintAmt > 0) {
+      const teamCol = new THREE.Color(colorHex);
+      cloned.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || !obj.material) return;
+        const cloneAndTint = (mat: THREE.Material): THREE.Material => {
+          const m = mat.clone();
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.color.lerp(teamCol, Math.min(0.6, tintAmt));
+          }
+          return m;
+        };
+        obj.material = Array.isArray(obj.material)
+          ? obj.material.map(cloneAndTint)
+          : cloneAndTint(obj.material);
+      });
+    }
+
+    if (tpl.animations.length > 0 && tpl.options.playAnimations !== false) {
+      const mixer = new THREE.AnimationMixer(cloned);
+      const speed = tpl.options.animationSpeed ?? 1.0;
+      for (const clip of tpl.animations) {
+        const action = mixer.clipAction(clip);
+        action.timeScale = speed;
+        action.play();
+      }
+      cloned.userData.mixer = mixer;
+    }
+
+    cloned.userData.isGlb = true;
+    cloned.userData.glbKey = key;
+    return cloned;
   }
 
   createUnitMesh(modelId: string, colorHex: number): THREE.Group {
-    const glb = this.glbTemplates.get(modelId);
-    if (glb) {
-      return glb.clone(true);
-    }
+    const glb = this.instantiateGlb(modelId, colorHex);
+    if (glb) return glb;
 
     const group = this.buildProceduralUnit(modelId, colorHex);
     group.traverse((child) => {
@@ -54,8 +296,8 @@ export class AssetRegistry {
 
   createBuildingMesh(faction: FactionId, kind: BuildingKind, colorHex: number): THREE.Group {
     const glbKey = `bldg_${faction}_${kind}`;
-    const glb = this.glbTemplates.get(glbKey);
-    if (glb) return glb.clone(true);
+    const glb = this.instantiateGlb(glbKey, colorHex);
+    if (glb) return glb;
 
     let group: THREE.Group;
     if (kind === 'hq') {
@@ -80,9 +322,13 @@ export class AssetRegistry {
   }
 
   createAirMesh(kind: AirUnitKind, colorHex: number): THREE.Group {
-    const glbKey = `air_${kind}`;
-    const glb = this.glbTemplates.get(glbKey);
-    if (glb) return glb.clone(true);
+    // Prefer specific role override (e.g. "air_vtol_cas"), fallback to shared "air_vtol" for all 3 VTOLs!
+    const exact = this.instantiateGlb(`air_${kind}`, colorHex);
+    if (exact) return exact;
+    if (kind !== 'kamikaze') {
+      const sharedVtol = this.instantiateGlb('air_vtol', colorHex);
+      if (sharedVtol) return sharedVtol;
+    }
 
     const group =
       kind === 'kamikaze'

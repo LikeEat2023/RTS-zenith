@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { ECONOMY_CONFIG, getBuildingDef, getUnitDef } from '../sim/factions';
 import { FOG_EXPLORED, FOG_VISIBLE } from '../sim/fog';
 import {
@@ -18,6 +19,7 @@ import {
   dist,
 } from '../sim/types';
 import { AssetRegistry } from './assets';
+import { MapTexturePack, createMapTexturePack } from './terrainTextures';
 import { VFXManager } from './vfx';
 
 interface RenderedSquad {
@@ -118,11 +120,14 @@ export class GameRenderer {
   currentMap: MapDefinition = RIFT_PASS_MAP;
 
   private sunLight!: THREE.DirectionalLight;
+  private mapTextures!: MapTexturePack;
+  private envRT: THREE.WebGLRenderTarget | null = null;
   private mapGroup = new THREE.Group();
   private terrainMesh!: THREE.Mesh;
   private fogTexture!: THREE.DataTexture;
   private fogData!: Uint8Array;
   private fogSmoothAlpha!: Float32Array;
+  private lastSyncedSim: GameSimulation | null = null;
 
   private buildingVisuals = new Map<number, RenderedBuilding>();
   private wireVisuals = new Map<number, THREE.Group>();
@@ -164,10 +169,10 @@ export class GameRenderer {
     this.overlayRoot = overlayRoot;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x161b24);
-    this.scene.fog = new THREE.FogExp2(0x181e28, 0.0024);
+    this.scene.background = new THREE.Color(0x1c232e);
+    this.scene.fog = new THREE.FogExp2(0x1f2631, 0.00175);
 
-    this.camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.6, 540);
+    this.camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.6, 620);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -179,8 +184,16 @@ export class GameRenderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.1;
 
+    // PBR studio environment reflections so Sketchfab metallic .glb models & alloys never render black
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRT.texture;
+    this.scene.environmentIntensity = 0.62;
+    pmrem.dispose();
+
+    this.mapTextures = createMapTexturePack(this.renderer.capabilities.getMaxAnisotropy());
     this.vfx = new VFXManager(this.scene);
     this.scene.add(this.mapGroup);
 
@@ -188,6 +201,59 @@ export class GameRenderer {
     this.rebuildMapGeometry(RIFT_PASS_MAP);
     this.buildPreviewHelpers();
     this.updateCameraTransform();
+
+    // Hot-swap already-spawned visuals if a .glb finishes loading asynchronously
+    this.assets.onModelLoaded((key) => this.hotSwapGlbVisuals(key));
+  }
+
+  private hotSwapGlbVisuals(loadedKey: string): void {
+    const sim = this.lastSyncedSim;
+    if (!sim) return;
+
+    // Air units
+    if (loadedKey.startsWith('air_')) {
+      for (const air of sim.airUnits) {
+        const matches = loadedKey === `air_${air.kind}` || (loadedKey === 'air_vtol' && air.kind !== 'kamikaze');
+        if (!matches) continue;
+        const vis = this.airVisuals.get(air.id);
+        if (!vis) continue;
+        vis.group.remove(vis.mesh);
+        const colHex = sim.getPlayerColorHex(air.team);
+        const nextMesh = this.assets.createAirMesh(air.kind, colHex);
+        vis.group.add(nextMesh);
+        vis.mesh = nextMesh;
+      }
+    }
+
+    // Buildings
+    if (loadedKey.startsWith('bldg_')) {
+      for (const b of sim.buildings) {
+        if (`bldg_${b.faction}_${b.kind}` !== loadedKey) continue;
+        const vis = this.buildingVisuals.get(b.id);
+        if (!vis) continue;
+        vis.group.remove(vis.mesh);
+        const colHex = sim.getPlayerColorHex(b.team);
+        const nextMesh = this.assets.createBuildingMesh(b.faction, b.kind, colHex);
+        vis.group.add(nextMesh);
+        vis.mesh = nextMesh;
+      }
+    }
+
+    // Units / Vehicles
+    for (const sq of sim.squads) {
+      const def = getUnitDef(sq.defId);
+      if (def.modelId !== loadedKey) continue;
+      const vis = this.squadVisuals.get(sq.id);
+      if (!vis) continue;
+      const colHex = sim.getPlayerColorHex(sq.team);
+      for (const s of sq.soldiers) {
+        const oldMesh = vis.soldiers.get(s.id);
+        if (oldMesh) vis.group.remove(oldMesh);
+        const nextMesh = this.assets.createUnitMesh(def.modelId, colHex);
+        vis.group.add(nextMesh);
+        vis.soldiers.set(s.id, nextMesh);
+      }
+    }
   }
 
   private disposeGroupChildren(grp: THREE.Group): void {
@@ -223,43 +289,75 @@ export class GameRenderer {
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight(0xc2d8f5, 0x52453b, 1.32);
+    const hemi = new THREE.HemisphereLight(0xaecbf0, 0x4c3f33, 1.15);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xfff2da, 2.0);
-    sun.position.set(110, 95, 145);
+    const sun = new THREE.DirectionalLight(0xffe9c7, 2.25);
+    sun.position.set(115, 92, 140);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 280;
-    sun.shadow.camera.left = -105;
-    sun.shadow.camera.right = 105;
-    sun.shadow.camera.top = 95;
-    sun.shadow.camera.bottom = -95;
-    sun.shadow.bias = -0.0005;
+    sun.shadow.camera.far = 310;
+    sun.shadow.camera.left = -112;
+    sun.shadow.camera.right = 112;
+    sun.shadow.camera.top = 102;
+    sun.shadow.camera.bottom = -102;
+    sun.shadow.bias = -0.0004;
+    sun.shadow.normalBias = 0.04;
     this.scene.add(sun);
     this.scene.add(sun.target);
     this.sunLight = sun;
 
-    const rim = new THREE.DirectionalLight(0x749cd6, 0.78);
-    rim.position.set(-80, 50, -60);
+    const rim = new THREE.DirectionalLight(0x6ea4e8, 0.85);
+    rim.position.set(-90, 55, -75);
     this.scene.add(rim);
+
+    // Subtle atmospheric dusk horizon dome so the edges of the battlefield never end in flat void
+    const skyCanvas = document.createElement('canvas');
+    skyCanvas.width = 4;
+    skyCanvas.height = 128;
+    const sctx = skyCanvas.getContext('2d')!;
+    const grad = sctx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0.0, '#121926');
+    grad.addColorStop(0.45, '#222d3e');
+    grad.addColorStop(0.7, '#3d3936');
+    grad.addColorStop(0.84, '#262426');
+    grad.addColorStop(1.0, '#12151c');
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, 4, 128);
+    const skyTex = new THREE.CanvasTexture(skyCanvas);
+    skyTex.colorSpace = THREE.SRGBColorSpace;
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(520, 20, 12),
+      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false, depthWrite: false })
+    );
+    skyDome.position.set(180, -20, 120);
+    this.scene.add(skyDome);
   }
 
   private buildTerrainAndFog(map: MapDefinition): void {
     const cols = Math.floor(map.width / NAV_CELL_SIZE);
     const rows = Math.floor(map.height / NAV_CELL_SIZE);
-    const geo = new THREE.PlaneGeometry(map.width, map.height, cols, rows);
+
+    // 2x higher resolution smooth-shaded terrain with procedural soil diffuse, bump & roughness maps
+    const tCols = cols * 2;
+    const tRows = rows * 2;
+    const geo = new THREE.PlaneGeometry(map.width, map.height, tCols, tRows);
     geo.rotateX(-Math.PI / 2);
     geo.translate(map.width / 2, 0, map.height / 2);
 
     const pos = geo.attributes.position;
     const colors = new Float32Array(pos.count * 3);
-    const colLow = new THREE.Color(0x46413b);
-    const colMid = new THREE.Color(0x5b5548);
-    const colHigh = new THREE.Color(0x706756);
-    const colPath = new THREE.Color(0x695f4d);
-    const colBase = new THREE.Color(0x54565a);
+    const colBasin = new THREE.Color(0x3f3c36);
+    const colMid = new THREE.Color(0x5d5747);
+    const colOlive = new THREE.Color(0x525744);
+    const colHigh = new THREE.Color(0x7c705b);
+    const colPath = new THREE.Color(0x6e604a);
+    const colTrackRut = new THREE.Color(0x4f4435);
+    const colBasePad = new THREE.Color(0x545961);
+    const colAlloyVein = new THREE.Color(0x7a5634);
+    const colNacarStain = new THREE.Color(0x413254);
+    const colObsSkirt = new THREE.Color(0x46423d);
     const tmp = new THREE.Color();
 
     const laneZs =
@@ -273,22 +371,57 @@ export class GameRenderer {
 
       const hNorm = clamp((y + 1.2) / 3.2, 0, 1);
       if (hNorm < 0.5) {
-        tmp.lerpColors(colLow, colMid, hNorm * 2);
+        tmp.lerpColors(colBasin, colMid, hNorm * 2);
       } else {
         tmp.lerpColors(colMid, colHigh, (hNorm - 0.5) * 2);
       }
 
-      // Dusty road tint along lane axes
-      const laneDist = Math.min(...laneZs.map((lz) => Math.abs(z - lz)));
-      if (laneDist < 11) {
-        tmp.lerp(colPath, (1 - laneDist / 11) * 0.45);
+      // Subtle organic olive-moss macro variation across mid elevations
+      const macroNoise =
+        Math.sin(x * 0.042 + z * 0.025) * 0.5 + Math.cos(x * 0.019 - z * 0.051) * 0.5;
+      if (macroNoise > 0.15) {
+        tmp.lerp(colOlive, clamp((macroNoise - 0.15) * 0.45, 0, 0.38));
       }
 
-      // Subtle compacted staging pads around all HQs
+      // Dusty convoy roads along main lanes with darker twin wheel ruts
+      let minLaneD = Infinity;
+      for (const lz of laneZs) {
+        const d = Math.abs(z - lz);
+        if (d < minLaneD) minLaneD = d;
+      }
+      if (minLaneD < 12) {
+        const tLane = 1 - minLaneD / 12;
+        tmp.lerp(colPath, tLane * 0.52);
+        const rutDist = Math.abs(minLaneD - 3.6);
+        if (rutDist < 1.6) {
+          tmp.lerp(colTrackRut, (1 - rutDist / 1.6) * 0.34);
+        }
+      }
+
+      // Mineral / strategic ground tinting around resource sectors
+      for (const sp of map.strategicPoints) {
+        const d = Math.hypot(x - sp.pos.x, z - sp.pos.z);
+        if (d < sp.radius * 1.45) {
+          const tSp = 1 - d / (sp.radius * 1.45);
+          if (sp.kind === 'nacar') tmp.lerp(colNacarStain, tSp * 0.58);
+          else if (sp.kind === 'alloy') tmp.lerp(colAlloyVein, tSp * 0.48);
+          else if (sp.kind === 'vp') tmp.lerp(colBasePad, tSp * 0.35);
+        }
+      }
+
+      // Darkened scree skirt beneath major rock/cliff obstacles
+      for (const obs of map.obstacles) {
+        const d = Math.hypot(x - obs.pos.x, z - obs.pos.z);
+        if (d < obs.radius * 1.45) {
+          tmp.lerp(colObsSkirt, (1 - d / (obs.radius * 1.45)) * 0.52);
+        }
+      }
+
+      // Compacted concrete staging pads around all HQs
       for (const hq of map.hqPositions) {
         const d = Math.hypot(x - hq.x, z - hq.z);
         if (d < 36) {
-          tmp.lerp(colBase, (1 - d / 36) * 0.35);
+          tmp.lerp(colBasePad, (1 - d / 36) * 0.52);
         }
       }
 
@@ -300,26 +433,86 @@ export class GameRenderer {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
 
+    this.mapTextures.groundDiffuse.repeat.set(Math.round(map.width / 20), Math.round(map.height / 20));
+    this.mapTextures.groundBump.repeat.set(Math.round(map.width / 20), Math.round(map.height / 20));
+    this.mapTextures.groundRoughness.repeat.set(Math.round(map.width / 20), Math.round(map.height / 20));
+
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
+      map: this.mapTextures.groundDiffuse,
+      bumpMap: this.mapTextures.groundBump,
+      bumpScale: 0.42,
+      roughnessMap: this.mapTextures.groundRoughness,
       roughness: 0.92,
-      metalness: 0.04,
-      flatShading: true,
+      metalness: 0.05,
     });
     this.terrainMesh = new THREE.Mesh(geo, mat);
     this.terrainMesh.receiveShadow = true;
     this.mapGroup.add(this.terrainMesh);
 
-    // Outer darkened abyss skirt around the map
+    // Subtle concrete staging aprons directly beneath each HQ spawn
+    const apronMat = new THREE.MeshStandardMaterial({
+      map: this.mapTextures.concreteDiffuse,
+      bumpMap: this.mapTextures.concreteBump,
+      bumpScale: 0.16,
+      color: 0x9aa1aa,
+      roughness: 0.85,
+      metalness: 0.12,
+    });
+    for (const hq of map.hqPositions) {
+      const hy = getTerrainHeight(hq.x, hq.z, map);
+      const apron = new THREE.Mesh(new THREE.CylinderGeometry(16, 17.5, 0.22, 8), apronMat);
+      apron.position.set(hq.x, hy + 0.04, hq.z);
+      apron.rotation.y = Math.PI / 8;
+      apron.receiveShadow = true;
+      this.mapGroup.add(apron);
+    }
+
+    // Extended canyon floor & dramatic outer rim cliff silhouettes framing the playable valley
+    const skirtMat = new THREE.MeshStandardMaterial({
+      color: 0x262930,
+      roughness: 0.96,
+      metalness: 0.02,
+    });
     const skirt = new THREE.Mesh(
-      new THREE.PlaneGeometry(map.width + 240, map.height + 240),
-      new THREE.MeshBasicMaterial({ color: 0x10141c })
+      new THREE.PlaneGeometry(map.width + 320, map.height + 320),
+      skirtMat
     );
     skirt.rotation.x = -Math.PI / 2;
-    skirt.position.set(map.width / 2, -1.8, map.height / 2);
+    skirt.position.set(map.width / 2, -2.0, map.height / 2);
     this.mapGroup.add(skirt);
 
-    // Fog of War overlay mesh matched to terrain elevation
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: 0x3b3836,
+      map: this.mapTextures.cliffDiffuse,
+      bumpMap: this.mapTextures.cliffBump,
+      bumpScale: 0.55,
+      roughness: 0.94,
+      flatShading: true,
+    });
+    const rimGeo = new THREE.CylinderGeometry(7, 16, 18, 7);
+    const rimPlacements: Array<[number, number, number, number]> = [];
+    for (let rx = -18; rx <= map.width + 18; rx += 34) {
+      rimPlacements.push([rx, -20 - (Math.abs(rx) % 9), 1.0 + ((rx * 7) % 5) * 0.14, 0.8 + ((rx * 3) % 4) * 0.22]);
+      rimPlacements.push([rx, map.height + 20 + (Math.abs(rx) % 9), 1.0 + ((rx * 5) % 5) * 0.14, 0.8 + ((rx * 11) % 4) * 0.22]);
+    }
+    for (let rz = 12; rz <= map.height - 12; rz += 34) {
+      rimPlacements.push([-22 - (rz % 8), rz, 1.0 + ((rz * 7) % 5) * 0.14, 0.85 + ((rz * 3) % 4) * 0.2]);
+      rimPlacements.push([map.width + 22 + (rz % 8), rz, 1.0 + ((rz * 5) % 5) * 0.14, 0.85 + ((rz * 11) % 4) * 0.2]);
+    }
+    const rimInst = new THREE.InstancedMesh(rimGeo, rimMat, rimPlacements.length);
+    const dummy = new THREE.Object3D();
+    rimPlacements.forEach(([px, pz, sXZ, sY], idx) => {
+      dummy.position.set(px, 5.2 * sY, pz);
+      dummy.rotation.set(0, idx * 1.13, 0);
+      dummy.scale.set(sXZ * 1.3, sY, sXZ * 1.1);
+      dummy.updateMatrix();
+      rimInst.setMatrixAt(idx, dummy.matrix);
+    });
+    rimInst.instanceMatrix.needsUpdate = true;
+    this.mapGroup.add(rimInst);
+
+    // Fog of War overlay mesh matched to terrain elevation (cols x rows matches fog grid 1:1)
     this.fogData = new Uint8Array(cols * rows * 4);
     this.fogSmoothAlpha = new Float32Array(cols * rows);
     this.fogSmoothAlpha.fill(0.84);
@@ -335,10 +528,14 @@ export class GameRenderer {
     this.fogTexture.flipY = true;
     this.fogTexture.needsUpdate = true;
 
-    const fogGeo = geo.clone();
+    const fogGeo = new THREE.PlaneGeometry(map.width, map.height, cols, rows);
+    fogGeo.rotateX(-Math.PI / 2);
+    fogGeo.translate(map.width / 2, 0, map.height / 2);
     const fogPos = fogGeo.attributes.position;
     for (let i = 0; i < fogPos.count; i++) {
-      fogPos.setY(i, fogPos.getY(i) + 0.24);
+      const fx = fogPos.getX(i);
+      const fz = fogPos.getZ(i);
+      fogPos.setY(i, getTerrainHeight(fx, fz, map) + 0.3);
     }
     const fogMat = new THREE.MeshBasicMaterial({
       map: this.fogTexture,
@@ -354,19 +551,41 @@ export class GameRenderer {
 
   private buildObstaclesAndDecor(map: MapDefinition): void {
     const cliffMat = new THREE.MeshStandardMaterial({
-      color: 0x4c4a49,
-      roughness: 0.9,
+      color: 0x827a71,
+      map: this.mapTextures.cliffDiffuse,
+      bumpMap: this.mapTextures.cliffBump,
+      bumpScale: 0.65,
+      roughness: 0.92,
+      metalness: 0.04,
       flatShading: true,
     });
     const rockMat = new THREE.MeshStandardMaterial({
-      color: 0x5c554c,
+      color: 0x918474,
+      map: this.mapTextures.cliffDiffuse,
+      bumpMap: this.mapTextures.cliffBump,
+      bumpScale: 0.48,
       roughness: 0.88,
+      metalness: 0.06,
       flatShading: true,
     });
     const ruinMat = new THREE.MeshStandardMaterial({
-      color: 0x62676f,
+      color: 0xaab1ba,
+      map: this.mapTextures.concreteDiffuse,
+      bumpMap: this.mapTextures.concreteBump,
+      bumpScale: 0.35,
+      roughness: 0.78,
+      metalness: 0.16,
+    });
+    const darkSteelMat = new THREE.MeshStandardMaterial({
+      color: 0x3a4048,
+      roughness: 0.52,
+      metalness: 0.58,
+      flatShading: true,
+    });
+    const rustBeamMat = new THREE.MeshStandardMaterial({
+      color: 0x6e472c,
       roughness: 0.72,
-      metalness: 0.25,
+      metalness: 0.42,
       flatShading: true,
     });
 
@@ -374,44 +593,137 @@ export class GameRenderer {
       const y = getTerrainHeight(obs.pos.x, obs.pos.z, map);
       const group = new THREE.Group();
       group.position.set(obs.pos.x, y, obs.pos.z);
+      const seedYaw = ((obs.pos.x * 0.17 + obs.pos.z * 0.23) % (Math.PI * 2));
 
       if (obs.kind === 'cliff') {
-        const main = new THREE.Mesh(
-          new THREE.CylinderGeometry(obs.radius * 0.62, obs.radius * 1.02, obs.height, 7),
+        // Multi-tiered jagged canyon mesa with sedimentary ledges & scree boulders
+        const baseTier = new THREE.Mesh(
+          new THREE.CylinderGeometry(obs.radius * 0.86, obs.radius * 1.06, obs.height * 0.42, 8),
           cliffMat
         );
-        main.position.y = obs.height * 0.48;
-        main.rotation.y = obs.pos.x * 0.13;
-        group.add(main);
+        baseTier.position.y = obs.height * 0.2;
+        baseTier.rotation.y = seedYaw;
+        group.add(baseTier);
 
-        const cap = new THREE.Mesh(
-          new THREE.DodecahedronGeometry(obs.radius * 0.68, 0),
+        const midTier = new THREE.Mesh(
+          new THREE.CylinderGeometry(obs.radius * 0.62, obs.radius * 0.84, obs.height * 0.42, 7),
+          cliffMat
+        );
+        midTier.position.set(obs.radius * 0.08, obs.height * 0.56, -obs.radius * 0.06);
+        midTier.rotation.y = seedYaw + 0.5;
+        group.add(midTier);
+
+        const crown = new THREE.Mesh(
+          new THREE.CylinderGeometry(obs.radius * 0.34, obs.radius * 0.58, obs.height * 0.28, 6),
           rockMat
         );
-        cap.scale.set(1.0, 0.55, 0.9);
-        cap.position.set(obs.radius * 0.15, obs.height * 0.88, -obs.radius * 0.1);
-        group.add(cap);
-      } else if (obs.kind === 'ruin') {
-        const block = new THREE.Mesh(
-          new THREE.BoxGeometry(obs.radius * 1.5, obs.height, obs.radius * 1.35),
-          ruinMat
-        );
-        block.position.y = obs.height * 0.45;
-        block.rotation.y = 0.22;
-        group.add(block);
+        crown.position.set(-obs.radius * 0.08, obs.height * 0.86, obs.radius * 0.08);
+        crown.rotation.y = seedYaw + 1.1;
+        group.add(crown);
 
-        const slab = new THREE.Mesh(
-          new THREE.BoxGeometry(obs.radius * 1.75, 0.8, obs.radius * 1.55),
-          cliffMat
+        const capRock = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(obs.radius * 0.42, 0),
+          rockMat
         );
-        slab.position.y = 0.4;
-        group.add(slab);
+        capRock.scale.set(1.15, 0.52, 0.95);
+        capRock.position.set(obs.radius * 0.14, obs.height * 0.96, -obs.radius * 0.1);
+        group.add(capRock);
+
+        // Fallen scree boulders anchored around base perimeter
+        for (let b = 0; b < 5; b++) {
+          const ang = seedYaw + (b / 5) * Math.PI * 2 + 0.2;
+          const bRad = obs.radius * (0.2 + (b % 2) * 0.07);
+          const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(bRad, 0), rockMat);
+          boulder.position.set(
+            Math.cos(ang) * obs.radius * 0.92,
+            bRad * 0.42,
+            Math.sin(ang) * obs.radius * 0.92
+          );
+          boulder.scale.set(1.1, 0.65, 0.9);
+          boulder.rotation.set(b * 0.4, ang, 0.2);
+          group.add(boulder);
+        }
+      } else if (obs.kind === 'ruin') {
+        // Battle-damaged brutalist Zenith fortification ruin with L-walls, exposed I-beams & masonry rubble
+        const w = obs.radius * 1.48;
+        const d = obs.radius * 1.32;
+        const h = obs.height;
+        group.rotation.y = seedYaw * 0.35;
+
+        // Stepped concrete foundation plinth
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(w * 1.18, 0.7, d * 1.18), cliffMat);
+        plinth.position.y = 0.35;
+        group.add(plinth);
+
+        // Thick corner bastion tower (surviving tall section)
+        const tower = new THREE.Mesh(new THREE.BoxGeometry(w * 0.56, h * 0.95, d * 0.58), ruinMat);
+        tower.position.set(-w * 0.22, h * 0.48, -d * 0.2);
+        group.add(tower);
+
+        // Armored roof lip with broken gap
+        const roofLip = new THREE.Mesh(new THREE.BoxGeometry(w * 0.62, 0.45, d * 0.64), darkSteelMat);
+        roofLip.position.set(-w * 0.22, h * 0.96, -d * 0.2);
+        group.add(roofLip);
+
+        // Shattered flanking wall (stepped lower broken section)
+        const wallA = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, h * 0.58, d * 0.24), ruinMat);
+        wallA.position.set(w * 0.22, h * 0.29, -d * 0.34);
+        group.add(wallA);
+
+        const wallB = new THREE.Mesh(new THREE.BoxGeometry(w * 0.24, h * 0.46, d * 0.62), ruinMat);
+        wallB.position.set(-w * 0.36, h * 0.23, d * 0.2);
+        group.add(wallB);
+
+        // Slanted exterior buttresses
+        for (const bx of [-w * 0.48, 0.04]) {
+          const buttress = new THREE.Mesh(new THREE.BoxGeometry(0.65, h * 0.62, 0.95), darkSteelMat);
+          buttress.position.set(bx, h * 0.31, -d * 0.52);
+          buttress.rotation.x = 0.2;
+          group.add(buttress);
+        }
+
+        // Protruding rusty steel girders / rebar sticking out of destroyed wall tops
+        for (let gIdx = 0; gIdx < 4; gIdx++) {
+          const beam = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 2.6 + (gIdx % 2) * 0.9), rustBeamMat);
+          beam.position.set(w * (0.08 + gIdx * 0.11), h * (0.56 + (gIdx % 2) * 0.16), -d * 0.15 + gIdx * 0.35);
+          beam.rotation.set(0.15 * (gIdx - 1), 0.25 * gIdx, 0.1);
+          group.add(beam);
+        }
+
+        // Fallen concrete slab & rubble chunks inside courtyard
+        const fallenSlab = new THREE.Mesh(new THREE.BoxGeometry(w * 0.52, 0.42, d * 0.48), ruinMat);
+        fallenSlab.position.set(w * 0.2, 0.62, d * 0.18);
+        fallenSlab.rotation.set(0.24, 0.3, -0.18);
+        group.add(fallenSlab);
+
+        for (let r = 0; r < 5; r++) {
+          const ang = r * 1.3 + 0.5;
+          const chunk = new THREE.Mesh(new THREE.DodecahedronGeometry(0.6 + (r % 3) * 0.25, 0), ruinMat);
+          chunk.position.set(Math.cos(ang) * w * 0.48, 0.45, Math.sin(ang) * d * 0.48);
+          chunk.scale.y = 0.62;
+          group.add(chunk);
+        }
       } else {
-        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(obs.radius, 0), rockMat);
-        rock.scale.set(1.0, obs.height / (obs.radius * 1.45), 0.95);
-        rock.position.y = obs.height * 0.42;
-        rock.rotation.set(0.2, obs.pos.z * 0.17, 0.1);
-        group.add(rock);
+        // Clustered angular basalt rock outcrop (main spire + 3 companion crags)
+        const mainRock = new THREE.Mesh(new THREE.DodecahedronGeometry(obs.radius * 0.92, 0), rockMat);
+        mainRock.scale.set(1.0, obs.height / (obs.radius * 1.35), 0.92);
+        mainRock.position.y = obs.height * 0.42;
+        mainRock.rotation.set(0.18, seedYaw, 0.08);
+        group.add(mainRock);
+
+        for (let k = 0; k < 3; k++) {
+          const ang = seedYaw + (k * Math.PI * 2) / 3 + 0.4;
+          const subR = obs.radius * (0.48 + (k % 2) * 0.12);
+          const sub = new THREE.Mesh(new THREE.DodecahedronGeometry(subR, 0), cliffMat);
+          sub.position.set(
+            Math.cos(ang) * obs.radius * 0.58,
+            obs.height * (0.22 + (k % 2) * 0.1),
+            Math.sin(ang) * obs.radius * 0.58
+          );
+          sub.scale.set(1.05, 0.72, 0.9);
+          sub.rotation.set(0.25, ang, 0.15);
+          group.add(sub);
+        }
       }
 
       group.traverse((c) => {
@@ -423,55 +735,146 @@ export class GameRenderer {
       this.mapGroup.add(group);
     }
 
-    // Small decorative pebbles across the expanded valley
-    const pebbleMat = new THREE.MeshStandardMaterial({ color: 0x4b4640, flatShading: true });
-    for (let i = 0; i < 64; i++) {
-      const px = 20 + ((i * 67) % (map.width - 40));
-      const pz = 14 + ((i * 97) % (map.height - 28));
-      const y = getTerrainHeight(px, pz, map);
-      const pebble = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.5 + (i % 3) * 0.26, 0),
-        pebbleMat
-      );
-      pebble.position.set(px, y + 0.12, pz);
-      pebble.scale.y = 0.5;
-      pebble.receiveShadow = true;
-      this.mapGroup.add(pebble);
+    // High-performance instanced environmental scatter (boulders, hardy Zenith scrub, rusted battlefield scrap)
+    const isClearForDecor = (px: number, pz: number, minPad = 14): boolean => {
+      for (const hq of map.hqPositions) {
+        if (Math.hypot(px - hq.x, pz - hq.z) < 28) return false;
+      }
+      for (const sp of map.strategicPoints) {
+        if (Math.hypot(px - sp.pos.x, pz - sp.pos.z) < sp.radius + 3.5) return false;
+      }
+      for (const obs of map.obstacles) {
+        if (Math.hypot(px - obs.pos.x, pz - obs.pos.z) < obs.radius + 2.2) return false;
+      }
+      return px > minPad && px < map.width - minPad && pz > minPad && pz < map.height - minPad;
+    };
+
+    const dummy = new THREE.Object3D();
+
+    // 1) 140 scattered field rocks & scree stones (1 draw call)
+    const rockGeo = new THREE.DodecahedronGeometry(0.65, 0);
+    const rockScatterMat = new THREE.MeshStandardMaterial({
+      color: 0x676056,
+      roughness: 0.92,
+      flatShading: true,
+    });
+    const rockCoords: Array<[number, number, number, number]> = [];
+    for (let i = 0; i < 240 && rockCoords.length < 140; i++) {
+      const px = 16 + ((i * 73 + (i % 7) * 19) % (map.width - 32));
+      const pz = 14 + ((i * 97 + (i % 5) * 23) % (map.height - 28));
+      if (!isClearForDecor(px, pz)) continue;
+      rockCoords.push([px, pz, 0.55 + (i % 4) * 0.34, i * 0.9]);
     }
+    const rockInst = new THREE.InstancedMesh(rockGeo, rockScatterMat, rockCoords.length);
+    rockInst.receiveShadow = true;
+    rockCoords.forEach(([px, pz, sc, rot], idx) => {
+      const py = getTerrainHeight(px, pz, map);
+      dummy.position.set(px, py + sc * 0.18, pz);
+      dummy.rotation.set(rot * 0.3, rot, rot * 0.2);
+      dummy.scale.set(sc * 1.15, sc * 0.52, sc * 0.95);
+      dummy.updateMatrix();
+      rockInst.setMatrixAt(idx, dummy.matrix);
+    });
+    rockInst.instanceMatrix.needsUpdate = true;
+    this.mapGroup.add(rockInst);
+
+    // 2) 210 hardy alien tundra scrub tufts clustered near rocks & ridges (1 draw call)
+    const bushGeo = new THREE.ConeGeometry(0.55, 0.95, 5);
+    const bushMat = new THREE.MeshStandardMaterial({
+      color: 0x4b573b,
+      roughness: 0.94,
+      flatShading: true,
+    });
+    const bushCoords: Array<[number, number, number, number]> = [];
+    const laneZs = map.id === 'crossroads_4p' ? [44, 140, 236] : [34, 110, 186];
+    for (let i = 0; i < 420 && bushCoords.length < 210; i++) {
+      const px = 14 + ((i * 61 + (i % 11) * 17) % (map.width - 28));
+      const pz = 12 + ((i * 89 + (i % 9) * 13) % (map.height - 24));
+      if (!isClearForDecor(px, pz)) continue;
+      if (Math.min(...laneZs.map((lz) => Math.abs(pz - lz))) < 7.5) continue;
+      bushCoords.push([px, pz, 0.65 + (i % 4) * 0.28, i * 1.27]);
+    }
+    const bushInst = new THREE.InstancedMesh(bushGeo, bushMat, bushCoords.length);
+    bushInst.receiveShadow = true;
+    bushCoords.forEach(([px, pz, sc, rot], idx) => {
+      const py = getTerrainHeight(px, pz, map);
+      dummy.position.set(px, py + sc * 0.32, pz);
+      dummy.rotation.set(0.15, rot, -0.1);
+      dummy.scale.set(sc * 1.2, sc * 0.85, sc * 1.1);
+      dummy.updateMatrix();
+      bushInst.setMatrixAt(idx, dummy.matrix);
+    });
+    bushInst.instanceMatrix.needsUpdate = true;
+    this.mapGroup.add(bushInst);
+
+    // 3) 45 weathered battlefield steel girders/debris scattered across no-man's-land (1 draw call)
+    const scrapGeo = new THREE.BoxGeometry(0.28, 0.22, 2.2);
+    const scrapCoords: Array<[number, number, number]> = [];
+    for (let i = 0; i < 120 && scrapCoords.length < 45; i++) {
+      const px = 68 + ((i * 53 + (i % 5) * 29) % (map.width - 136));
+      const pz = 18 + ((i * 79 + (i % 7) * 17) % (map.height - 36));
+      if (!isClearForDecor(px, pz)) continue;
+      scrapCoords.push([px, pz, i * 0.83]);
+    }
+    const scrapInst = new THREE.InstancedMesh(scrapGeo, rustBeamMat, scrapCoords.length);
+    scrapInst.receiveShadow = true;
+    scrapCoords.forEach(([px, pz, rot], idx) => {
+      const py = getTerrainHeight(px, pz, map);
+      dummy.position.set(px, py + 0.14, pz);
+      dummy.rotation.set(0.08, rot, 0.18);
+      dummy.scale.set(1, 1, 0.85 + (idx % 3) * 0.3);
+      dummy.updateMatrix();
+      scrapInst.setMatrixAt(idx, dummy.matrix);
+    });
+    scrapInst.instanceMatrix.needsUpdate = true;
+    this.mapGroup.add(scrapInst);
   }
 
   private buildCoverProps(map: MapDefinition): void {
     const sandbagMat = new THREE.MeshStandardMaterial({
-      color: 0x9b896b,
+      color: 0xbda987,
+      map: this.mapTextures.sandbagDiffuse,
+      bumpMap: this.mapTextures.sandbagBump,
+      bumpScale: 0.24,
+      roughness: 0.94,
+    });
+    const stakeMat = new THREE.MeshStandardMaterial({
+      color: 0x4d3b2b,
       roughness: 0.92,
       flatShading: true,
     });
     const steelWallMat = new THREE.MeshStandardMaterial({
-      color: 0x5c6875,
-      roughness: 0.55,
-      metalness: 0.3,
+      color: 0xb8c2cc,
+      map: this.mapTextures.hazardMetalDiffuse,
+      bumpMap: this.mapTextures.concreteBump,
+      bumpScale: 0.22,
+      roughness: 0.5,
+      metalness: 0.45,
+    });
+    const darkTrimMat = new THREE.MeshStandardMaterial({
+      color: 0x353c45,
+      roughness: 0.52,
+      metalness: 0.5,
       flatShading: true,
     });
     const concreteMat = new THREE.MeshStandardMaterial({
-      color: 0x76787a,
+      color: 0x9ea3a8,
+      map: this.mapTextures.concreteDiffuse,
+      bumpMap: this.mapTextures.concreteBump,
+      bumpScale: 0.3,
       roughness: 0.88,
-      flatShading: true,
-    });
-    const trimMat = new THREE.MeshStandardMaterial({
-      color: 0xc97b2c,
-      roughness: 0.5,
-      metalness: 0.3,
-      flatShading: true,
     });
     const craterRimMat = new THREE.MeshStandardMaterial({
-      color: 0x4d4339,
-      roughness: 0.95,
+      color: 0x564b3f,
+      bumpMap: this.mapTextures.groundBump,
+      bumpScale: 0.35,
+      roughness: 0.96,
       flatShading: true,
     });
     const scorchMat = new THREE.MeshBasicMaterial({
-      color: 0x26221e,
+      color: 0x1d1916,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.86,
       depthWrite: false,
     });
 
@@ -487,42 +890,79 @@ export class GameRenderer {
       g.rotation.y = yaw;
 
       if (wall.kind === 'sandbags') {
-        const bagCount = Math.max(4, Math.floor(len / 1.55));
-        for (let row = 0; row < 2; row++) {
-          for (let i = 0; i < bagCount; i++) {
-            const zPos = -len / 2 + ((i + 0.5) / bagCount) * len;
-            const bag = new THREE.Mesh(
-              new THREE.BoxGeometry(0.92 - row * 0.14, 0.52, 1.38),
-              sandbagMat
-            );
-            bag.position.set(row % 2 === 0 ? -0.05 : 0.05, 0.28 + row * 0.48, zPos);
-            bag.rotation.y = ((i + row) % 2 === 0 ? 1 : -1) * 0.05;
+        // Low earth mound beneath the sandbags so they feel dug into the ground
+        const mound = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.22, len + 0.4), craterRimMat);
+        mound.position.y = 0.08;
+        g.add(mound);
+
+        const bagCount = Math.max(4, Math.floor(len / 1.48));
+        const bagGeo = new THREE.CapsuleGeometry(0.32, 0.78, 4, 7);
+        bagGeo.rotateX(Math.PI / 2);
+        for (let row = 0; row < 3; row++) {
+          const rowBags = row === 2 ? Math.max(3, bagCount - 1) : bagCount;
+          for (let i = 0; i < rowBags; i++) {
+            const zPos = -len / 2 + ((i + 0.5) / rowBags) * len;
+            const bag = new THREE.Mesh(bagGeo, sandbagMat);
+            bag.scale.set(1.22 - row * 0.1, 0.76, 1.0);
+            bag.position.set(row === 1 ? 0.08 : -0.05, 0.24 + row * 0.38, zPos);
+            bag.rotation.y = ((i + row) % 2 === 0 ? 1 : -1) * 0.06;
             g.add(bag);
           }
         }
+        // Wooden retaining stakes along the ends & center
+        for (const sz of [-len * 0.48, 0, len * 0.48]) {
+          const stake = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 1.38, 5), stakeMat);
+          stake.position.set(0.42, 0.66, sz);
+          stake.rotation.z = -0.14;
+          g.add(stake);
+        }
       } else if (wall.kind === 'barricade') {
-        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.75, wall.height, len), steelWallMat);
-        plate.position.y = wall.height * 0.5;
+        // Armored riveted barricade with angled deflection shield, hazard band & rear struts
+        const footing = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.24, len + 0.3), concreteMat);
+        footing.position.y = 0.12;
+        g.add(footing);
+
+        const plate = new THREE.Mesh(new THREE.BoxGeometry(0.55, wall.height, len), steelWallMat);
+        plate.position.set(0, wall.height * 0.52, 0);
+        plate.rotation.z = 0.1;
         g.add(plate);
 
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.2, len + 0.1), trimMat);
-        cap.position.y = wall.height;
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.2, len + 0.14), darkTrimMat);
+        cap.position.set(-0.06, wall.height + 0.04, 0);
         g.add(cap);
 
-        const struts = Math.max(3, Math.floor(len / 3));
+        const struts = Math.max(3, Math.floor(len / 2.8));
         for (let i = 0; i < struts; i++) {
           const zPos = -len / 2 + ((i + 0.5) / struts) * len;
-          const strut = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.72, 0.34), trimMat);
-          strut.position.set(0, 0.36, zPos);
-          g.add(strut);
+          const strutA = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.26, 0.34), darkTrimMat);
+          strutA.position.set(0, 0.34, zPos);
+          g.add(strutA);
+          const brace = new THREE.Mesh(new THREE.BoxGeometry(0.24, wall.height * 0.9, 0.26), darkTrimMat);
+          brace.position.set(0.42, wall.height * 0.45, zPos);
+          brace.rotation.z = 0.42;
+          g.add(brace);
         }
       } else {
-        const wallMesh = new THREE.Mesh(new THREE.BoxGeometry(0.95, wall.height, len), concreteMat);
-        wallMesh.position.y = wall.height * 0.48;
+        // Weathered reinforced concrete trench parapet with ribs & firing step
+        const step = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.35, len), craterRimMat);
+        step.position.y = 0.17;
+        g.add(step);
+
+        const wallMesh = new THREE.Mesh(new THREE.BoxGeometry(0.88, wall.height, len), concreteMat);
+        wallMesh.position.y = wall.height * 0.5;
         g.add(wallMesh);
-        const topBevel = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.22, len), craterRimMat);
-        topBevel.position.y = wall.height * 0.96;
+
+        const topBevel = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.22, len + 0.1), darkTrimMat);
+        topBevel.position.y = wall.height;
         g.add(topBevel);
+
+        const ribCount = Math.max(3, Math.floor(len / 3.2));
+        for (let i = 0; i < ribCount; i++) {
+          const zPos = -len / 2 + ((i + 0.5) / ribCount) * len;
+          const rib = new THREE.Mesh(new THREE.BoxGeometry(1.18, wall.height * 0.9, 0.32), concreteMat);
+          rib.position.set(0, wall.height * 0.45, zPos);
+          g.add(rib);
+        }
       }
 
       g.traverse((c) => {
@@ -539,36 +979,39 @@ export class GameRenderer {
       const g = new THREE.Group();
       g.position.set(crater.pos.x, y, crater.pos.z);
 
-      const floor = new THREE.Mesh(new THREE.CircleGeometry(crater.radius * 0.88, 12), scorchMat);
+      const floor = new THREE.Mesh(new THREE.CircleGeometry(crater.radius * 0.92, 16), scorchMat);
       floor.rotation.x = -Math.PI / 2;
       floor.position.y = 0.08;
       g.add(floor);
 
       const berm = new THREE.Mesh(
-        new THREE.TorusGeometry(crater.radius * 0.9, 0.42, 5, 11),
+        new THREE.TorusGeometry(crater.radius * 0.92, 0.48, 6, 14),
         craterRimMat
       );
       berm.rotation.x = Math.PI / 2;
-      berm.scale.z = 0.55;
+      berm.scale.z = 0.58;
       berm.position.y = 0.22;
       berm.castShadow = true;
       berm.receiveShadow = true;
       g.add(berm);
 
-      if (crater.kind === 'rubble') {
-        for (let i = 0; i < 4; i++) {
-          const ang = (i / 4) * Math.PI * 2 + 0.4;
-          const chunk = new THREE.Mesh(new THREE.DodecahedronGeometry(0.52, 0), concreteMat);
-          chunk.position.set(
-            Math.cos(ang) * crater.radius * 0.78,
-            0.35,
-            Math.sin(ang) * crater.radius * 0.78
-          );
-          chunk.scale.y = 0.65;
-          chunk.castShadow = true;
-          chunk.receiveShadow = true;
-          g.add(chunk);
-        }
+      // Broken dirt clods & masonry around rim
+      const chunkCount = crater.kind === 'rubble' ? 6 : 3;
+      for (let i = 0; i < chunkCount; i++) {
+        const ang = (i / chunkCount) * Math.PI * 2 + 0.4;
+        const chunk = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(crater.kind === 'rubble' ? 0.55 : 0.36, 0),
+          crater.kind === 'rubble' ? concreteMat : craterRimMat
+        );
+        chunk.position.set(
+          Math.cos(ang) * crater.radius * 0.82,
+          0.32,
+          Math.sin(ang) * crater.radius * 0.82
+        );
+        chunk.scale.set(1.1, 0.62, 0.9);
+        chunk.castShadow = true;
+        chunk.receiveShadow = true;
+        g.add(chunk);
       }
 
       this.mapGroup.add(g);
@@ -576,10 +1019,24 @@ export class GameRenderer {
   }
 
   private buildStrategicPoints(map: MapDefinition): void {
+    const padMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa2ab,
+      map: this.mapTextures.concreteDiffuse,
+      bumpMap: this.mapTextures.concreteBump,
+      bumpScale: 0.25,
+      roughness: 0.82,
+      metalness: 0.14,
+    });
     const pillarMat = new THREE.MeshStandardMaterial({
-      color: 0x7b8591,
-      metalness: 0.3,
-      roughness: 0.5,
+      color: 0x626c78,
+      metalness: 0.45,
+      roughness: 0.44,
+      flatShading: true,
+    });
+    const darkMetalMat = new THREE.MeshStandardMaterial({
+      color: 0x2d333b,
+      metalness: 0.52,
+      roughness: 0.46,
       flatShading: true,
     });
 
@@ -597,60 +1054,106 @@ export class GameRenderer {
               ? 0xf5a638
               : 0xb05cff; // Iridescent Nácar Negro crystal!
 
-      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.95, 0.7, 6), pillarMat);
-      pedestal.position.y = 0.35;
+      // Reinforced octagonal command pad
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.85, 0.36, 8), padMat);
+      pad.position.y = 0.18;
+      g.add(pad);
+
+      const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.8, 0.85, 8), darkMetalMat);
+      pedestal.position.y = 0.72;
       g.add(pedestal);
 
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, 5.4, 6), pillarMat);
-      pole.position.y = 3.0;
+      // Armored relay mast with cross-bracing & collar
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 5.4, 8), pillarMat);
+      pole.position.y = 3.4;
       g.add(pole);
 
-      // Unique lore props around resource point base!
-      if (sp.kind === 'nacar') {
-        const crystalMat = new THREE.MeshStandardMaterial({
-          color: 0x9b4dff,
-          emissive: 0x3b1278,
-          roughness: 0.42,
-          metalness: 0.3,
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.68, 0.45, 6), darkMetalMat);
+      collar.position.y = 4.6;
+      g.add(collar);
+
+      // Unique lore props around each resource point base!
+      if (sp.kind === 'vp') {
+        for (let i = 0; i < 4; i++) {
+          const ang = (i * Math.PI) / 2 + Math.PI / 4;
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.2, 1.15), darkMetalMat);
+          fin.position.set(Math.cos(ang) * 1.35, 1.45, Math.sin(ang) * 1.35);
+          fin.rotation.y = -ang + Math.PI / 2;
+          g.add(fin);
+        }
+      } else if (sp.kind === 'req') {
+        // Field supply depot crates & comms terminal
+        const crateMat = new THREE.MeshStandardMaterial({
+          color: 0x5c6f7a,
+          roughness: 0.75,
+          metalness: 0.2,
           flatShading: true,
         });
-        for (let i = 0; i < 4; i++) {
-          const ang = (i * Math.PI) / 2 + 0.3;
-          const shard = new THREE.Mesh(new THREE.ConeGeometry(0.55, 2.2 + (i % 2) * 0.7, 5), crystalMat);
-          shard.position.set(Math.cos(ang) * 2.1, 1.0, Math.sin(ang) * 2.1);
-          shard.rotation.z = Math.cos(ang) * 0.22;
+        for (let i = 0; i < 3; i++) {
+          const ang = (i * Math.PI * 2) / 3 + 0.4;
+          const crate = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.85, 0.9), crateMat);
+          crate.position.set(Math.cos(ang) * 2.35, 0.76, Math.sin(ang) * 2.35);
+          crate.rotation.y = ang;
+          g.add(crate);
+        }
+      } else if (sp.kind === 'nacar') {
+        // Cracked dark obsidian vent with erupting iridescent Nácar Negro crystal cluster
+        const vent = new THREE.Mesh(
+          new THREE.CylinderGeometry(2.6, 3.1, 0.45, 7),
+          new THREE.MeshStandardMaterial({ color: 0x20192b, roughness: 0.65, metalness: 0.35, flatShading: true })
+        );
+        vent.position.y = 0.24;
+        g.add(vent);
+
+        const crystalMat = new THREE.MeshStandardMaterial({
+          color: 0x9b4dff,
+          emissive: 0x4f18a8,
+          emissiveIntensity: 0.85,
+          roughness: 0.24,
+          metalness: 0.45,
+          flatShading: true,
+        });
+        for (let i = 0; i < 6; i++) {
+          const ang = (i * Math.PI) / 3 + 0.25;
+          const h = 1.9 + (i % 3) * 0.75;
+          const shard = new THREE.Mesh(new THREE.ConeGeometry(0.48, h, 5), crystalMat);
+          shard.position.set(Math.cos(ang) * 2.25, h * 0.46 + 0.15, Math.sin(ang) * 2.25);
+          shard.rotation.set(Math.sin(ang) * 0.22, ang, -Math.cos(ang) * 0.22);
           g.add(shard);
         }
       } else if (sp.kind === 'alloy') {
         const oreMat = new THREE.MeshStandardMaterial({
-          color: 0xd98a29,
-          emissive: 0x4d2a06,
-          roughness: 0.5,
-          metalness: 0.35,
+          color: 0xe0912b,
+          emissive: 0x5c3006,
+          emissiveIntensity: 0.45,
+          roughness: 0.38,
+          metalness: 0.58,
           flatShading: true,
         });
-        for (let i = 0; i < 3; i++) {
-          const ang = (i * Math.PI * 2) / 3;
-          const ingot = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.75, 0.8), oreMat);
-          ingot.position.set(Math.cos(ang) * 2.1, 0.4, Math.sin(ang) * 2.1);
-          ingot.rotation.y = ang;
-          g.add(ingot);
+        for (let i = 0; i < 4; i++) {
+          const ang = (i * Math.PI) / 2 + 0.3;
+          const outcrop = new THREE.Mesh(new THREE.DodecahedronGeometry(0.72 + (i % 2) * 0.2, 0), oreMat);
+          outcrop.position.set(Math.cos(ang) * 2.3, 0.65, Math.sin(ang) * 2.3);
+          outcrop.scale.set(1.1, 0.82, 0.9);
+          g.add(outcrop);
         }
       }
 
       const flagMat = new THREE.MeshStandardMaterial({
         color: neutralColor,
         emissive: neutralColor,
-        emissiveIntensity: 0.25,
+        emissiveIntensity: 0.35,
+        roughness: 0.32,
+        metalness: 0.35,
         flatShading: true,
       });
       const beacon = new THREE.Mesh(
         sp.kind === 'vp'
-          ? new THREE.OctahedronGeometry(0.88, 0)
-          : new THREE.DodecahedronGeometry(0.72, 0),
+          ? new THREE.OctahedronGeometry(0.95, 0)
+          : new THREE.DodecahedronGeometry(0.76, 0),
         flagMat
       );
-      beacon.position.y = 6.1;
+      beacon.position.y = 6.35;
       g.add(beacon);
 
       const ringMat = new THREE.MeshBasicMaterial({
@@ -950,6 +1453,7 @@ export class GameRenderer {
     }
     this.tunnelVisuals.clear();
 
+    this.lastSyncedSim = sim;
     this.fogSmoothAlpha.fill(0.84);
 
     // Focus camera near local player's starting base + build area
@@ -1029,6 +1533,7 @@ export class GameRenderer {
     coverPreview: CoverPreviewState | null,
     squadGroupMap: Map<number, number>
   ): void {
+    this.lastSyncedSim = sim;
     const me = sim.localPlayerId;
     this.updateFogTexture(sim, dt, me);
     this.syncStrategicPoints(sim, dt, me);
@@ -1241,6 +1746,9 @@ export class GameRenderer {
       if (vis.mesh.userData.turret) {
         (vis.mesh.userData.turret as THREE.Group).rotation.y =
           b.kind !== 'hq' ? b.turretFacing - b.facing : b.turretFacing;
+      }
+      if (vis.mesh.userData.mixer) {
+        (vis.mesh.userData.mixer as THREE.AnimationMixer).update(dt);
       }
 
       if (vis.coneGroup) {
@@ -1543,6 +2051,10 @@ export class GameRenderer {
           sq.isMoving && def.role !== 'vehicle' ? Math.abs(Math.sin(s.walkPhase)) * 0.14 : 0;
         mesh.position.set(s.pos.x, sy + bob, s.pos.z);
         mesh.rotation.y = s.facing;
+
+        if (mesh.userData.mixer) {
+          (mesh.userData.mixer as THREE.AnimationMixer).update(dt);
+        }
 
         if (mesh.userData.drillCone) {
           const drill = mesh.userData.drillCone as THREE.Group;
@@ -1871,15 +2383,14 @@ export class GameRenderer {
         const mesh = this.assets.createAirMesh(air.kind, colHex);
         group.add(mesh);
 
-        // Ground shadow projected beneath the aircraft
-        const shadowRadius = air.kind === 'kamikaze' ? 1.5 : 4.2;
+        // Soft feathered ground contact shadow projected beneath the aircraft
+        const shadowSize = air.kind === 'kamikaze' ? 3.2 : 9.4;
         const shadow = new THREE.Mesh(
-          new THREE.CircleGeometry(shadowRadius, 20),
+          new THREE.PlaneGeometry(shadowSize, shadowSize),
           new THREE.MeshBasicMaterial({
-            color: 0x05070a,
+            map: this.mapTextures.contactShadow,
             transparent: true,
-            opacity: 0.42,
-            side: THREE.DoubleSide,
+            opacity: 0.65,
             depthWrite: false,
           })
         );
@@ -2005,6 +2516,10 @@ export class GameRenderer {
       vis.group.position.set(air.pos.x, groundY + vis.curAlt, air.pos.z);
       vis.group.rotation.y = air.facing;
       vis.mesh.rotation.x = vis.curPitch;
+
+      if (vis.mesh.userData.mixer) {
+        (vis.mesh.userData.mixer as THREE.AnimationMixer).update(dt);
+      }
 
       // Animate tilt-jet nacelles, thruster flame cones, doors & landing gear
       const nacL = vis.mesh.userData.nacelleL as THREE.Group | undefined;

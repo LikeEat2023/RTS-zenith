@@ -17,6 +17,7 @@ const hudRoot = document.querySelector<HTMLElement>('#hud-root')!;
 const menuRoot = document.querySelector<HTMLElement>('#menu-root')!;
 
 const renderer = new GameRenderer(canvas, worldOverlay);
+void renderer.assets.preloadFromManifest();
 const audio = new TacticalAudio();
 
 let sim: GameSimulation | null = null;
@@ -164,6 +165,10 @@ function startMatch(config: GameConfig, isOnline = false): GameSimulation {
     sim: nextSim,
     controller,
     renderer,
+    loadGlb: (key: string, url: string, opts?: import('./render/assets').GlbModelOptions) =>
+      renderer.assets.registerGlbModel(key, url, opts),
+    loadGlbFile: (key: string, file: File, opts?: import('./render/assets').GlbModelOptions) =>
+      renderer.assets.registerGlbFile(key, file, opts),
   };
   return nextSim;
 }
