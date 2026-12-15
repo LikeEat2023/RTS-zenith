@@ -10,17 +10,9 @@
       "animationSpeed": 1.0,
       "teamColorTint": 0
     },
-    "air_vtol_cas": {
-      "file": "vtol_cas.glb",
-      "enabled": false,
-      "targetSize": 9.6,
-      "rotationYDeg": 0,
-      "offsetY": 0,
-      "playAnimations": true
-    },
     "air_kamikaze": {
       "file": "kamikaze.glb",
-      "enabled": false,
+      "enabled": true,
       "targetSize": 2.8,
       "rotationYDeg": 0,
       "offsetY": 0,
@@ -34,9 +26,9 @@
       "offsetY": 0
     },
     "xiscars_automaton": {
-      "file": "xiscars_automaton.glb",
-      "enabled": false,
-      "targetSize": 6.4,
+      "file": "automaton.glb",
+      "enabled": true,
+      "targetSize": 6.8,
       "rotationYDeg": 0,
       "offsetY": 0,
       "playAnimations": true
